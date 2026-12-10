@@ -7,8 +7,8 @@ APP_NAME="番茄钟"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
 APP="dist/$APP_NAME.app"
 STAGE="dist/stage"
-DMG="dist/$APP_NAME-$VERSION.dmg"
-ZIP="dist/$APP_NAME-$VERSION.zip"
+DMG="dist/Pomodoro-$VERSION.dmg"
+ZIP="dist/Pomodoro-$VERSION.zip"
 
 ./build.sh
 
@@ -32,6 +32,6 @@ rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 
 echo "==> checksums"
-(cd dist && shasum -a 256 "$APP_NAME-$VERSION.dmg" "$APP_NAME-$VERSION.zip" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+(cd dist && shasum -a 256 "Pomodoro-$VERSION.dmg" "Pomodoro-$VERSION.zip" > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
 echo "==> done: $DMG"

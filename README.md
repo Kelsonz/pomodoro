@@ -8,7 +8,7 @@ macOS 菜单栏番茄钟。`⌘Space` 打开 Spotlight，输入「番茄」回�
 
 ## 下载
 
-从 [Releases](https://github.com/Kelsonz/pomodoro/releases/latest) 下载 `番茄钟-1.0.0.dmg`，打开后把「番茄钟」拖进 Applications。
+从 [Releases](https://github.com/Kelsonz/pomodoro/releases/latest) 下载 `Pomodoro-1.0.0.dmg`，打开后把「番茄钟」拖进 Applications。
 
 > 当前是 ad-hoc 签名、未公证。首次打开需要在 Finder 里右键 → 打开 → 再点「打开」，
 > 或执行一次 `xattr -dr com.apple.quarantine "/Applications/番茄钟.app"`。
