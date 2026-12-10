@@ -1,0 +1,1195 @@
+import Cocoa
+import UserNotifications
+
+// MARK: - Preferences
+
+struct Preset {
+    let name: String
+    let focus: Int
+    let short: Int
+    let long: Int
+}
+
+let focusMoods = ["(๑•̀ㅂ•́)و✧", "(ง •̀_•́)ง", "( ˘•ω•˘ )", "(｡•̀ᴗ-)✧", "( •̀ ω •́ )✧", "(๑˃̵ᴗ˂̵)و", "(¬‿¬)", "(｀・ω・´)"]
+let breakMoods = ["(っ˘ω˘ς )", "( ˘▽˘)っ♨", "(￣▽￣)ノ", "(－_－) zzZ", "(ᵕ—ᴗ—)", "(´｡• ᵕ •｡`)", "( ˘ ³˘)♥"]
+let restMoods = ["(－_－) zzZ", "( ˘ω˘ )…", "(￣o￣) zzZ", "(´-ω-`)", "(ᵕ—ᴗ—)…", "(∪.∪ )...zzz"]
+
+let presets: [Preset] = [
+    Preset(name: "经典 25 / 5 / 15", focus: 25, short: 5, long: 15),
+    Preset(name: "深度 50 / 10 / 20", focus: 50, short: 10, long: 20),
+    Preset(name: "轻量 15 / 3 / 10", focus: 15, short: 3, long: 10),
+]
+
+struct Prefs {
+    static let d = UserDefaults.standard
+
+    static func registerDefaults() {
+        d.register(defaults: [
+            "focusMinutes": 25,
+            "shortMinutes": 5,
+            "longMinutes": 15,
+            "cycles": 4,
+            "soundEnabled": true,
+            "completedToday": 0,
+            "completedDate": "",
+            "restWindows": "12:00-13:30, 22:30-07:00",
+            "holidayDates": "",
+            "restOnWeekends": true,
+            "calendarSyncEnabled": true,
+        ])
+    }
+
+    static var focusMinutes: Int { max(1, d.integer(forKey: "focusMinutes")) }
+    static var shortMinutes: Int { max(1, d.integer(forKey: "shortMinutes")) }
+    static var longMinutes: Int { max(1, d.integer(forKey: "longMinutes")) }
+    static var cycles: Int { max(1, min(8, d.integer(forKey: "cycles"))) }
+    static var soundEnabled: Bool { d.bool(forKey: "soundEnabled") }
+
+    static var restWindowsText: String { d.string(forKey: "restWindows") ?? "" }
+    static var holidayDatesText: String { d.string(forKey: "holidayDates") ?? "" }
+    static var restOnWeekends: Bool { d.bool(forKey: "restOnWeekends") }
+    static var calendarSyncEnabled: Bool { d.bool(forKey: "calendarSyncEnabled") }
+
+    static var restWindows: [RestWindow] { parseRestWindows(restWindowsText) }
+    static var holidays: Set<String> {
+        Set(holidayDatesText
+            .split(whereSeparator: { $0 == "," || $0 == "\n" || $0 == " " || $0 == ";" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty })
+    }
+
+    static func saveSession(phase: Phase, total: Int, remaining: Int, running: Bool) {
+        d.set(phase.rawValue, forKey: "sessionPhase")
+        d.set(total, forKey: "sessionTotal")
+        d.set(remaining, forKey: "sessionRemaining")
+        d.set(running, forKey: "sessionRunning")
+        d.set(Date().timeIntervalSince1970, forKey: "sessionSavedAt")
+    }
+
+    static let keyFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    static func key(for date: Date) -> String { keyFormatter.string(from: date) }
+
+    static func intDict(_ key: String) -> [String: Int] {
+        guard let raw = d.dictionary(forKey: key) else { return [:] }
+        var result: [String: Int] = [:]
+        for (day, value) in raw {
+            if let number = value as? Int {
+                result[day] = number
+            } else if let number = value as? NSNumber {
+                result[day] = number.intValue
+            } else if let text = value as? String, let number = Int(text) {
+                result[day] = number
+            }
+        }
+        return result
+    }
+
+    /// Daily completed pomodoros keyed by yyyy-MM-dd, used by the heatmap.
+    static var history: [String: Int] {
+        get { intDict("history") }
+        set { d.set(newValue, forKey: "history") }
+    }
+
+    /// Daily seconds spent in focus phase, including unfinished pomodoros.
+    static var focusSeconds: [String: Int] {
+        get { intDict("focusSeconds") }
+        set { d.set(newValue, forKey: "focusSeconds") }
+    }
+
+    /// Daily seconds that belonged to *completed* pomodoros, used to derive partial time.
+    static var completedSeconds: [String: Int] {
+        get { intDict("completedSeconds") }
+        set { d.set(newValue, forKey: "completedSeconds") }
+    }
+}
+
+// MARK: - Phase
+
+enum Phase: String {
+    case focus, short, long
+
+    var title: String {
+        switch self {
+        case .focus: return "专注"
+        case .short: return "短休息"
+        case .long: return "长休息"
+        }
+    }
+
+    var emoji: String {
+        switch self {
+        case .focus: return "🍅"
+        case .short: return "☕️"
+        case .long: return "🌴"
+        }
+    }
+
+    var accent: NSColor {
+        switch self {
+        case .focus: return NSColor(srgbRed: 0.91, green: 0.30, blue: 0.25, alpha: 1)
+        case .short: return NSColor(srgbRed: 0.20, green: 0.62, blue: 0.42, alpha: 1)
+        case .long: return NSColor(srgbRed: 0.16, green: 0.51, blue: 0.62, alpha: 1)
+        }
+    }
+}
+
+// MARK: - Views
+
+final class Panel: NSPanel {
+    var onSpace: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        orderOut(nil)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49, let onSpace = onSpace {
+            onSpace()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+final class RingView: NSView {
+    var progress: CGFloat = 1 { didSet { needsDisplay = true } }
+    var color: NSColor = Phase.focus.accent { didSet { needsDisplay = true } }
+    var dimmed = false { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let lineWidth: CGFloat = 10
+        let radius = min(bounds.width, bounds.height) / 2 - lineWidth
+        let center = NSPoint(x: bounds.midX, y: bounds.midY)
+
+        let track = NSBezierPath()
+        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+        track.lineWidth = lineWidth
+        NSColor.quaternaryLabelColor.setStroke()
+        track.stroke()
+
+        guard progress > 0.0001 else { return }
+
+        let start: CGFloat = 90
+        let end = 90 - 360 * progress
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: center, radius: radius,
+                      startAngle: start, endAngle: end, clockwise: end < start)
+        arc.lineWidth = lineWidth
+        arc.lineCapStyle = .round
+        (dimmed ? color.withAlphaComponent(0.35) : color).setStroke()
+        arc.stroke()
+    }
+}
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
+    var statusItem: NSStatusItem!
+    var panel: Panel!
+    var ringView: RingView!
+    var timeLabel: NSTextField!
+    var phaseLabel: NSTextField!
+    var todayBar: TodayBarView!
+    var tomatoSolid: NSTextField!
+    var tomatoGhost: NSTextField!
+    var tomatoExtra: NSTextField!
+    var moodLabel: NSTextField!
+    var primaryButton: NSButton!
+
+    var ticker: Timer?
+    var autoHideTimer: Timer?
+    var pointerInside = false
+
+    var phase: Phase = .focus
+    var totalSeconds = 25 * 60
+    var remaining = 25 * 60
+    var running = false
+
+    var statsWindow: StatsWindow?
+    var settingsWindow: SettingsWindow?
+    var notificationStatus: UNAuthorizationStatus = .notDetermined
+
+    var restState: RestState = .none
+    var restOverride = false
+    var resetButton: NSButton!
+    var skipButton: NSButton!
+
+    // MARK: Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Prefs.registerDefaults()
+        migrateHistoryIfNeeded()
+        NSApp.setActivationPolicy(.accessory)
+        installMainMenu()
+        buildStatusItem()
+        buildPanel()
+        requestNotificationPermission()
+        startTicker()
+
+        bootstrapSession()
+        presentPanel(activating: false)
+        if Prefs.calendarSyncEnabled {
+            CalendarSync.shared.requestAccess()
+        }
+
+        if CommandLine.arguments.contains("-showSettings") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.showSettings() }
+        }
+
+        if CommandLine.arguments.contains("-showStats") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.showStats() }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPanel()
+        return true
+    }
+
+    func installMainMenu() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "退出番茄钟", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        NSApp.mainMenu = mainMenu
+    }
+
+    // MARK: Timer engine
+
+    func durationSeconds(for phase: Phase) -> Int {
+        switch phase {
+        case .focus: return Prefs.focusMinutes * 60
+        case .short: return Prefs.shortMinutes * 60
+        case .long: return Prefs.longMinutes * 60
+        }
+    }
+
+    func begin(phase: Phase, autostart: Bool) {
+        self.phase = phase
+        totalSeconds = durationSeconds(for: phase)
+        remaining = totalSeconds
+        running = autostart
+        updateMood()
+        Prefs.saveSession(phase: phase, total: totalSeconds, remaining: remaining, running: running)
+        refresh()
+    }
+
+    func updateMood() {
+        let pool = phase == .focus ? focusMoods : breakMoods
+        moodLabel?.stringValue = pool.randomElement() ?? ""
+    }
+
+    func startTicker() {
+        ticker?.invalidate()
+        let timer = Timer(timeInterval: 1, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
+    }
+
+    @objc func tick() {
+        let previous = restState
+        restState = evaluateRestState(at: Date())
+        if restState.isResting && !previous.isResting && !restOverride {
+            handleRestEntry()
+        }
+        if restOverride, case let .resting(_, end, _) = restState, Date() >= end {
+            restOverride = false
+        }
+
+        guard running else {
+            refresh()
+            return
+        }
+
+        remaining -= 1
+        if phase == .focus {
+            recordFocusSecond()
+        }
+        Prefs.saveSession(phase: phase, total: totalSeconds, remaining: remaining, running: running)
+        if remaining <= 0 {
+            finishPhase()
+        } else {
+            refresh()
+        }
+    }
+
+    func finishPhase() {
+        running = false
+        playChime()
+
+        if phase == .focus {
+            recordCompletion()
+            CalendarSync.shared.logFocus(start: Date().addingTimeInterval(-Double(totalSeconds)),
+                                         end: Date(),
+                                         minutes: max(1, totalSeconds / 60))
+            let count = completedToday()
+            if count % Prefs.cycles == 0 {
+                notify(title: "🍅 专注完成", body: "已完成 \(count) 个番茄钟，去长休息 \(Prefs.longMinutes) 分钟")
+                begin(phase: .long, autostart: true)
+            } else {
+                notify(title: "🍅 专注完成", body: "休息 \(Prefs.shortMinutes) 分钟，回来继续")
+                begin(phase: .short, autostart: true)
+            }
+        } else {
+            notify(title: "休息结束", body: "开始新一轮专注 \(Prefs.focusMinutes) 分钟")
+            begin(phase: .focus, autostart: true)
+        }
+        announce()
+        refreshStatsIfVisible()
+    }
+
+    /// Bring the panel to the front (without stealing keyboard focus) when a phase ends,
+    /// so the switch is visible even if system notifications are unavailable.
+    func announce() {
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
+        scheduleAutoHide(after: 6)
+    }
+
+    // MARK: Session persistence & rest schedule
+
+    func clockString(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
+    /// Restores a session that was running/paused before the app quit.
+    func bootstrapSession() {
+        restState = evaluateRestState(at: Date())
+
+        if restState.isResting {
+            restOverride = false
+            if let saved = loadSession() {
+                phase = saved.phase
+                totalSeconds = max(1, saved.total)
+                remaining = min(max(0, saved.remaining), totalSeconds)
+            } else {
+                phase = .focus
+                totalSeconds = durationSeconds(for: .focus)
+                remaining = totalSeconds
+            }
+            running = false
+            refresh()
+            return
+        }
+
+        if let saved = loadSession() {
+            phase = saved.phase
+            totalSeconds = max(1, saved.total)
+            var restoredRemaining = max(0, saved.remaining)
+
+            if saved.running {
+                let elapsed = max(0, Date().timeIntervalSince1970 - saved.savedAt)
+                let consumed = min(elapsed, Double(restoredRemaining))
+                if saved.phase == .focus {
+                    creditFocusSeconds(Int(consumed.rounded()))
+                }
+                restoredRemaining = max(0, restoredRemaining - Int(consumed.rounded()))
+            }
+
+            if saved.running && restoredRemaining <= 0 {
+                // The session finished while the app was closed.
+                recordCompletion()
+                if saved.phase == .focus {
+                    CalendarSync.shared.logFocus(start: Date().addingTimeInterval(-Double(totalSeconds)),
+                                                 end: Date(),
+                                                 minutes: max(1, totalSeconds / 60))
+                }
+                begin(phase: nextPhase(afterCompleting: saved.phase), autostart: false)
+                return
+            }
+
+            remaining = restoredRemaining
+            running = saved.running
+            updateMood()
+            refresh()
+            return
+        }
+
+        begin(phase: .focus, autostart: true)
+    }
+
+    func loadSession() -> (phase: Phase, total: Int, remaining: Int, running: Bool, savedAt: Double)? {
+        guard let raw = Prefs.d.string(forKey: "sessionPhase"),
+              let savedPhase = Phase(rawValue: raw),
+              Prefs.d.object(forKey: "sessionSavedAt") != nil else {
+            return nil
+        }
+        return (savedPhase,
+                Prefs.d.integer(forKey: "sessionTotal"),
+                Prefs.d.integer(forKey: "sessionRemaining"),
+                Prefs.d.bool(forKey: "sessionRunning"),
+                Prefs.d.double(forKey: "sessionSavedAt"))
+    }
+
+    func nextPhase(afterCompleting completed: Phase) -> Phase {
+        guard completed == .focus else { return .focus }
+        let count = completedToday()
+        return count % Prefs.cycles == 0 ? .long : .short
+    }
+
+    func creditFocusSeconds(_ seconds: Int) {
+        guard seconds > 0 else { return }
+        var map = Prefs.focusSeconds
+        map[todayKey(), default: 0] += seconds
+        Prefs.focusSeconds = map
+    }
+
+    func handleRestEntry() {
+        running = false
+        Prefs.saveSession(phase: phase, total: totalSeconds, remaining: remaining, running: false)
+        playRestChime()
+        if case let .resting(label, end, _) = restState {
+            notify(title: "🌙 进入\(label)", body: "休息到 \(clockString(end))，先放下键盘吧")
+        }
+        refresh()
+        presentPanel(activating: false)
+    }
+
+    func playRestChime() {
+        guard Prefs.soundEnabled else { return }
+        if let sound = NSSound(contentsOfFile: "/System/Library/Sounds/Submarine.aiff", byReference: true) {
+            sound.play()
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    @objc func ignoreRest() {
+        restOverride = true
+        begin(phase: .focus, autostart: true)
+        announce()
+    }
+
+    @objc func showSettings() {
+        if settingsWindow == nil {
+            let window = SettingsWindow()
+            window.onSave = { [weak self] in self?.applySettings() }
+            settingsWindow = window
+        }
+        guard let window = settingsWindow else { return }
+        window.loadValues()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func applySettings() {
+        restState = evaluateRestState(at: Date())
+        if !running {
+            totalSeconds = durationSeconds(for: phase)
+            remaining = min(max(0, remaining), totalSeconds)
+            Prefs.saveSession(phase: phase, total: totalSeconds, remaining: remaining, running: false)
+        }
+        refresh()
+        refreshStatsIfVisible()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        Prefs.saveSession(phase: phase, total: totalSeconds, remaining: remaining, running: running)
+    }
+
+    // MARK: Actions
+
+    @objc func toggleRun() {
+        if remaining <= 0 {
+            begin(phase: phase, autostart: true)
+            return
+        }
+        running.toggle()
+        Prefs.saveSession(phase: phase, total: totalSeconds, remaining: remaining, running: running)
+        refresh()
+    }
+
+    @objc func resetCurrent() {
+        remaining = totalSeconds
+        running = false
+        Prefs.saveSession(phase: phase, total: totalSeconds, remaining: remaining, running: running)
+        refresh()
+    }
+
+    @objc func skipPhase() {
+        if phase == .focus {
+            let count = completedToday()
+            let next: Phase = (count + 1) % Prefs.cycles == 0 ? .long : .short
+            begin(phase: next, autostart: true)
+        } else {
+            begin(phase: .focus, autostart: true)
+        }
+    }
+
+    @objc func applyPreset(_ sender: NSMenuItem) {
+        guard sender.tag >= 0, sender.tag < presets.count else { return }
+        let preset = presets[sender.tag]
+        Prefs.d.set(preset.focus, forKey: "focusMinutes")
+        Prefs.d.set(preset.short, forKey: "shortMinutes")
+        Prefs.d.set(preset.long, forKey: "longMinutes")
+        begin(phase: .focus, autostart: false)
+    }
+
+    @objc func toggleSound() {
+        Prefs.d.set(!Prefs.soundEnabled, forKey: "soundEnabled")
+    }
+
+    // MARK: Status item
+
+    func buildStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        guard let button = statusItem.button else { return }
+        button.image = NSImage(systemSymbolName: "timer", accessibilityDescription: "番茄钟")
+        button.imagePosition = .imageLeading
+        button.imageScaling = .scaleProportionallyDown
+        button.target = self
+        button.action = #selector(statusClicked)
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        refreshStatusTitle()
+    }
+
+    @objc func statusClicked() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            showContextMenu()
+            return
+        }
+        if panel.isVisible {
+            hidePanel()
+        } else {
+            showPanel()
+        }
+    }
+
+    func showContextMenu() {
+        statusItem.menu = buildMenu()
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    func buildMenu() -> NSMenu {
+        let menu = NSMenu()
+
+        let today = todayStats()
+        let goal = max(1, Prefs.cycles * Prefs.focusMinutes * 60)
+        let rate = today.focus > 0 ? Int((Double(today.completed) / Double(today.focus) * 100).rounded()) : 0
+        let todayView = TodayMenuView(
+            title: "今日 \(today.count) 个番茄钟",
+            subtitle: "专注 \(humanDuration(today.focus)) · 完成率 \(rate)%",
+            fraction: CGFloat(today.completed + today.partial) / CGFloat(goal))
+        let todayItem = NSMenuItem()
+        todayItem.view = todayView
+        menu.addItem(todayItem)
+
+        let stateTitle: String
+        if case let .resting(label, end, _) = restState, !restOverride {
+            stateTitle = "🌙 \(label) · 到 \(clockString(end)) 结束"
+        } else {
+            stateTitle = "\(phase.title) · 还剩 \(formatted(remaining))\(running ? "" : "（已暂停）")"
+        }
+        let state = NSMenuItem(title: stateTitle, action: nil, keyEquivalent: "")
+        state.isEnabled = false
+        menu.addItem(state)
+
+        let show = NSMenuItem(title: "显示窗口", action: #selector(showPanel), keyEquivalent: "")
+        show.target = self
+        menu.addItem(show)
+
+        let stats = NSMenuItem(title: "热力图与统计…", action: #selector(showStats), keyEquivalent: "t")
+        stats.target = self
+        menu.addItem(stats)
+
+        let settings = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
+
+        if case let .resting(label, _, _) = restState, !restOverride {
+            let ignore = NSMenuItem(title: "忽略本次\(label)，开始专注", action: #selector(ignoreRest), keyEquivalent: "")
+            ignore.target = self
+            menu.addItem(ignore)
+        }
+
+        menu.addItem(.separator())
+
+        let toggle = NSMenuItem(title: running ? "暂停" : "开始", action: #selector(toggleRun), keyEquivalent: "")
+        toggle.target = self
+        menu.addItem(toggle)
+
+        let reset = NSMenuItem(title: "重置本轮", action: #selector(resetCurrent), keyEquivalent: "")
+        reset.target = self
+        menu.addItem(reset)
+
+        let skip = NSMenuItem(title: "跳过本轮", action: #selector(skipPhase), keyEquivalent: "")
+        skip.target = self
+        menu.addItem(skip)
+
+        menu.addItem(.separator())
+
+        let presetItem = NSMenuItem(title: "时长预设", action: nil, keyEquivalent: "")
+        let presetMenu = NSMenu()
+        for (index, preset) in presets.enumerated() {
+            let item = NSMenuItem(title: preset.name, action: #selector(applyPreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            let matches = Prefs.focusMinutes == preset.focus && Prefs.shortMinutes == preset.short
+                && Prefs.longMinutes == preset.long
+            item.state = matches ? .on : .off
+            presetMenu.addItem(item)
+        }
+        presetItem.submenu = presetMenu
+        menu.addItem(presetItem)
+
+        let sound = NSMenuItem(title: "完成提示音", action: #selector(toggleSound), keyEquivalent: "")
+        sound.target = self
+        sound.state = Prefs.soundEnabled ? .on : .off
+        menu.addItem(sound)
+
+        menu.addItem(.separator())
+
+        let test = NSMenuItem(title: "发送测试通知", action: #selector(sendTestNotification), keyEquivalent: "")
+        test.target = self
+        menu.addItem(test)
+
+        switch notificationStatus {
+        case .authorized, .provisional, .ephemeral:
+            let granted = NSMenuItem(title: "系统通知：已开启", action: nil, keyEquivalent: "")
+            granted.isEnabled = false
+            menu.addItem(granted)
+        case .denied:
+            let denied = NSMenuItem(title: "系统通知：已关闭（点此开启）", action: #selector(openNotificationSettings), keyEquivalent: "")
+            denied.target = self
+            menu.addItem(denied)
+        default:
+            let pending = NSMenuItem(title: "系统通知：点击申请权限", action: #selector(requestNotificationsNow), keyEquivalent: "")
+            pending.target = self
+            menu.addItem(pending)
+        }
+
+        menu.addItem(.separator())
+
+        let quit = NSMenuItem(title: "退出番茄钟", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+
+        return menu
+    }
+
+    func refreshStatusTitle() {
+        guard let button = statusItem?.button else { return }
+        var icon = running ? phase.emoji : "⏸"
+        var value = formatted(remaining)
+        if case let .resting(_, end, _) = restState, !restOverride {
+            icon = "🌙"
+            value = formatted(max(0, Int(end.timeIntervalSinceNow)))
+        }
+        let text = "\(icon) \(value)"
+        button.attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor.labelColor,
+        ])
+    }
+
+    // MARK: Panel
+
+    func buildPanel() {
+        let size = NSSize(width: 300, height: 396)
+        panel = Panel(contentRect: NSRect(origin: .zero, size: size),
+                      styleMask: [.borderless],
+                      backing: .buffered,
+                      defer: false)
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.hidesOnDeactivate = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isMovableByWindowBackground = true
+        panel.delegate = self
+        panel.onSpace = { [weak self] in self?.toggleRun() }
+
+        let content = GlassBackground(cornerRadius: 28)
+        content.onHover = { [weak self] inside in
+            guard let self else { return }
+            self.pointerInside = inside
+            if inside {
+                self.autoHideTimer?.invalidate()
+            } else if self.panel.isVisible {
+                self.scheduleAutoHide(after: 4)
+            }
+        }
+        panel.contentView = content
+
+        phaseLabel = NSTextField(labelWithString: "🍅 专注")
+        phaseLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        phaseLabel.textColor = .secondaryLabelColor
+        phaseLabel.lineBreakMode = .byTruncatingTail
+
+        moodLabel = NSTextField(labelWithString: "")
+        moodLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        moodLabel.textColor = .tertiaryLabelColor
+        moodLabel.alignment = .right
+        moodLabel.lineBreakMode = .byTruncatingTail
+
+        ringView = RingView()
+
+        timeLabel = NSTextField(labelWithString: "25:00")
+        timeLabel.font = .monospacedDigitSystemFont(ofSize: 52, weight: .medium)
+        timeLabel.textColor = .labelColor
+        timeLabel.alignment = .center
+
+        todayBar = TodayBarView()
+
+        tomatoSolid = NSTextField(labelWithString: "")
+        tomatoSolid.font = .systemFont(ofSize: 14)
+
+        tomatoGhost = NSTextField(labelWithString: "")
+        tomatoGhost.font = .systemFont(ofSize: 14)
+        tomatoGhost.alphaValue = 0.22
+
+        tomatoExtra = NSTextField(labelWithString: "")
+        tomatoExtra.font = .systemFont(ofSize: 11, weight: .medium)
+        tomatoExtra.textColor = .tertiaryLabelColor
+
+        let tomatoRow = NSStackView(views: [tomatoSolid, tomatoGhost, tomatoExtra])
+        tomatoRow.orientation = .horizontal
+        tomatoRow.spacing = 2
+        tomatoRow.alignment = .centerY
+
+        primaryButton = makeGlassButton(title: "暂停", target: self, action: #selector(toggleRun), keyEquivalent: "\r")
+        resetButton = makeGlassButton(title: "重置", target: self, action: #selector(resetCurrent))
+        skipButton = makeGlassButton(title: "跳过", target: self, action: #selector(skipPhase))
+
+        primaryButton.widthAnchor.constraint(equalToConstant: 104).isActive = true
+        resetButton.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        skipButton.widthAnchor.constraint(equalToConstant: 58).isActive = true
+
+        let buttons = NSStackView(views: [primaryButton, resetButton, skipButton])
+        buttons.orientation = .horizontal
+        buttons.spacing = 6
+        buttons.distribution = .fill
+        buttons.alignment = .centerY
+
+        let caption = NSTextField(labelWithString: "Esc 收起")
+        caption.font = .systemFont(ofSize: 11, weight: .regular)
+        caption.textColor = .tertiaryLabelColor
+
+        let statsButton = FirstMouseButton(title: "热力图 ›", target: self, action: #selector(showStats))
+        statsButton.isBordered = false
+        statsButton.font = .systemFont(ofSize: 11, weight: .medium)
+        statsButton.contentTintColor = .secondaryLabelColor
+
+        for view in [phaseLabel, moodLabel, ringView, timeLabel, todayBar, tomatoRow, buttons, caption, statsButton] {
+            view!.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view!)
+        }
+
+        NSLayoutConstraint.activate([
+            phaseLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+            phaseLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+
+            moodLabel.centerYAnchor.constraint(equalTo: phaseLabel.centerYAnchor),
+            moodLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            moodLabel.widthAnchor.constraint(equalToConstant: 110),
+
+            ringView.topAnchor.constraint(equalTo: phaseLabel.bottomAnchor, constant: 16),
+            ringView.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            ringView.widthAnchor.constraint(equalToConstant: 200),
+            ringView.heightAnchor.constraint(equalToConstant: 200),
+
+            timeLabel.centerXAnchor.constraint(equalTo: ringView.centerXAnchor),
+            timeLabel.centerYAnchor.constraint(equalTo: ringView.centerYAnchor),
+
+            todayBar.topAnchor.constraint(equalTo: ringView.bottomAnchor, constant: 14),
+            todayBar.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            todayBar.widthAnchor.constraint(equalToConstant: 232),
+            todayBar.heightAnchor.constraint(equalToConstant: 6),
+
+            tomatoRow.topAnchor.constraint(equalTo: todayBar.bottomAnchor, constant: 8),
+            tomatoRow.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            tomatoRow.heightAnchor.constraint(equalToConstant: 20),
+
+            buttons.topAnchor.constraint(equalTo: tomatoRow.bottomAnchor, constant: 18),
+            buttons.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            buttons.widthAnchor.constraint(equalToConstant: 232),
+            buttons.heightAnchor.constraint(equalToConstant: 30),
+
+            caption.topAnchor.constraint(equalTo: buttons.bottomAnchor, constant: 12),
+            caption.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+
+            statsButton.centerYAnchor.constraint(equalTo: caption.centerYAnchor),
+            statsButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+        ])
+
+        let restored = panel.setFrameUsingName("PomodoroPanel")
+        panel.setFrameAutosaveName("PomodoroPanel")
+        if restored {
+            var frame = panel.frame
+            if frame.size.height != size.height || frame.size.width != size.width {
+                frame.size = size
+                panel.setFrame(frame, display: false)
+            }
+        } else {
+            centerPanel()
+        }
+
+        refresh()
+    }
+
+    func centerPanel() {
+        guard let screen = NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let size = panel.frame.size
+        panel.setFrameOrigin(NSPoint(x: visible.midX - size.width / 2,
+                                     y: visible.midY - size.height / 2 + 60))
+    }
+
+    @objc func showPanel() {
+        presentPanel(activating: true)
+    }
+
+    func presentPanel(activating: Bool) {
+        updateMood()
+        if activating {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            // Spotlight launches must not steal keyboard focus (space would pause the timer).
+            panel.orderFrontRegardless()
+        }
+        refresh()
+        if !pointerInside {
+            scheduleAutoHide(after: 8)
+        }
+    }
+
+    func hidePanel() {
+        autoHideTimer?.invalidate()
+        autoHideTimer = nil
+        pointerInside = false
+        panel.orderOut(nil)
+    }
+
+    func scheduleAutoHide(after seconds: TimeInterval) {
+        autoHideTimer?.invalidate()
+        let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
+            self?.hidePanel()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        autoHideTimer = timer
+    }
+
+    // MARK: Stats + heatmap
+
+    func computeStats() -> PomodoroStats {
+        let calendar = Calendar(identifier: .gregorian)
+        let history = Prefs.history
+        let focusMap = Prefs.focusSeconds
+        let completedMap = Prefs.completedSeconds
+        let today = calendar.startOfDay(for: Date())
+        let todayKey = Prefs.key(for: today)
+        var stats = PomodoroStats()
+
+        func estimatedCompleted(for day: String) -> Int {
+            (history[day] ?? 0) * 25 * 60
+        }
+        func focusSeconds(for day: String) -> Int {
+            if let value = focusMap[day] { return value }
+            if let value = completedMap[day] { return value }
+            return estimatedCompleted(for: day)
+        }
+        func completedSeconds(for day: String) -> Int {
+            if let value = completedMap[day] { return value }
+            if let value = focusMap[day] { return min(value, estimatedCompleted(for: day)) }
+            return estimatedCompleted(for: day)
+        }
+
+        stats.today = history[todayKey] ?? 0
+        stats.total = history.values.reduce(0, +)
+
+        let weekday = calendar.component(.weekday, from: today)
+        let mondayOffset = (weekday + 5) % 7
+        if let monday = calendar.date(byAdding: .day, value: -mondayOffset, to: today) {
+            for offset in 0..<7 {
+                guard let day = calendar.date(byAdding: .day, value: offset, to: monday) else { continue }
+                let key = Prefs.key(for: day)
+                stats.week += history[key] ?? 0
+                stats.weekFocus += focusSeconds(for: key)
+            }
+        }
+
+        stats.todayCompleted = completedSeconds(for: todayKey)
+        stats.todayFocus = focusSeconds(for: todayKey)
+        stats.todayPartial = max(0, stats.todayFocus - stats.todayCompleted)
+
+        let days = Set(history.keys).union(focusMap.keys).union(completedMap.keys)
+        stats.totalFocus = days.reduce(0) { $0 + focusSeconds(for: $1) }
+        stats.totalCompleted = days.reduce(0) { $0 + completedSeconds(for: $1) }
+        stats.activeDays = days.filter { (history[$0] ?? 0) > 0 || focusSeconds(for: $0) > 0 }.count
+        stats.avgPerDay = stats.activeDays > 0 ? stats.totalFocus / stats.activeDays : 0
+        stats.completionRate = stats.totalFocus > 0 ? min(1, max(0, Double(stats.totalCompleted) / Double(stats.totalFocus))) : 0
+
+        var cursor = today
+        if (history[todayKey] ?? 0) == 0,
+           let yesterday = calendar.date(byAdding: .day, value: -1, to: today) {
+            cursor = yesterday
+        }
+        while (history[Prefs.key(for: cursor)] ?? 0) > 0 && stats.streak < 3650 {
+            stats.streak += 1
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
+            cursor = previous
+        }
+
+        let formatter = Prefs.keyFormatter
+        let sortedDates = history.compactMap { key, value -> Date? in
+            guard value > 0, let date = formatter.date(from: key) else { return nil }
+            return calendar.startOfDay(for: date)
+        }.sorted()
+
+        var longest = 0
+        var run = 0
+        var previousDate: Date?
+        for date in sortedDates {
+            if let previousDate,
+               let next = calendar.date(byAdding: .day, value: 1, to: previousDate),
+               next == date {
+                run += 1
+            } else {
+                run = 1
+            }
+            longest = max(longest, run)
+            previousDate = date
+        }
+        stats.longestStreak = longest
+
+        return stats
+    }
+
+    @objc func showStats() {
+        hidePanel()
+        if statsWindow == nil {
+            statsWindow = StatsWindow()
+        }
+        guard let window = statsWindow else { return }
+        window.update(history: Prefs.history, stats: computeStats())
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func refreshStatsIfVisible() {
+        guard let window = statsWindow, window.isVisible else { return }
+        window.update(history: Prefs.history, stats: computeStats())
+    }
+
+    // MARK: Rendering
+
+    func refresh() {
+        if case let .resting(label, end, total) = restState, !restOverride {
+            renderRest(label: label, end: end, total: total)
+            return
+        }
+
+        primaryButton.isEnabled = true
+        resetButton.isEnabled = true
+        skipButton.isEnabled = true
+
+        timeLabel.stringValue = formatted(remaining)
+        timeLabel.alphaValue = running ? 1 : 0.5
+        phaseLabel.stringValue = "\(phase.emoji) \(phase.title)"
+        ringView.progress = totalSeconds > 0 ? CGFloat(remaining) / CGFloat(totalSeconds) : 0
+        ringView.color = phase.accent
+        ringView.dimmed = !running
+        primaryButton.title = running ? "暂停" : (remaining < totalSeconds ? "继续" : "开始")
+        primaryButton.bezelColor = phase.accent
+
+        updateTodayRow()
+        refreshStatusTitle()
+    }
+
+    func renderRest(label: String, end: Date, total: TimeInterval) {
+        let restRemaining = max(0, Int(end.timeIntervalSinceNow))
+        timeLabel.stringValue = formatted(restRemaining)
+        timeLabel.alphaValue = 0.8
+        phaseLabel.stringValue = "🌙 \(label)"
+        if !restMoods.contains(moodLabel.stringValue) {
+            moodLabel.stringValue = restMoods.randomElement() ?? "(－_－) zzZ"
+        }
+        ringView.progress = total > 0 ? CGFloat(min(1, Double(restRemaining) / total)) : 0
+        ringView.color = NSColor(srgbRed: 0.36, green: 0.44, blue: 0.78, alpha: 1)
+        ringView.dimmed = true
+
+        primaryButton.title = "休息中"
+        primaryButton.isEnabled = false
+        primaryButton.bezelColor = nil
+        resetButton.isEnabled = false
+        skipButton.isEnabled = false
+
+        updateTodayRow()
+        refreshStatusTitle()
+    }
+
+    func updateTodayRow() {
+        let today = todayStats()
+        let goal = max(1, Prefs.cycles * Prefs.focusMinutes * 60)
+        todayBar.accent = Phase.focus.accent
+        todayBar.segments = Prefs.cycles
+        todayBar.completedFraction = CGFloat(today.completed) / CGFloat(goal)
+        todayBar.partialFraction = CGFloat(today.partial) / CGFloat(goal)
+
+        let maxVisible = 12
+        let solidCount = min(today.count, maxVisible)
+        let target = max(Prefs.cycles, today.count)
+        let ghostCount = min(max(0, target - solidCount), maxVisible - solidCount)
+        let overflow = max(0, today.count - maxVisible)
+
+        tomatoSolid.stringValue = String(repeating: "🍅", count: solidCount)
+        tomatoGhost.stringValue = String(repeating: "🍅", count: ghostCount)
+        tomatoGhost.alphaValue = 0.22
+        tomatoExtra.stringValue = overflow > 0 ? "+" + String(overflow) : ""
+
+        let detail = today.count == 0
+            ? "今天还没有完成番茄钟，目标 \(Prefs.cycles) 个"
+            : "今天已完成 \(today.count) 个番茄钟"
+        tomatoSolid.toolTip = detail
+        tomatoGhost.toolTip = detail
+    }
+
+    func formatted(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        let hours = s / 3600
+        let minutes = (s % 3600) / 60
+        let secs = s % 60
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs)
+                         : String(format: "%02d:%02d", minutes, secs)
+    }
+
+    // MARK: Completion tracking
+
+    func todayKey() -> String { Prefs.key(for: Date()) }
+
+    /// Older builds stored a single day counter; fold it into the heatmap history.
+    func migrateHistoryIfNeeded() {
+        var history = Prefs.history
+        if history.isEmpty {
+            let legacyDate = Prefs.d.string(forKey: "completedDate") ?? ""
+            let legacyCount = Prefs.d.integer(forKey: "completedToday")
+            if !legacyDate.isEmpty && legacyCount > 0 {
+                history[legacyDate] = legacyCount
+                Prefs.history = history
+            }
+        }
+    }
+
+    func completedToday() -> Int { Prefs.history[todayKey()] ?? 0 }
+
+    func recordFocusSecond() {
+        var map = Prefs.focusSeconds
+        map[todayKey(), default: 0] += 1
+        Prefs.focusSeconds = map
+    }
+
+    func recordCompletion() {
+        let key = todayKey()
+        var history = Prefs.history
+        history[key, default: 0] += 1
+        Prefs.history = history
+
+        var completed = Prefs.completedSeconds
+        completed[key, default: 0] += totalSeconds
+        Prefs.completedSeconds = completed
+    }
+
+    /// Today's counts and time, including focus time that never became a full pomodoro.
+    func todayStats() -> (count: Int, focus: Int, completed: Int, partial: Int) {
+        let key = todayKey()
+        let count = Prefs.history[key] ?? 0
+        let completedMap = Prefs.completedSeconds
+        let focusMap = Prefs.focusSeconds
+        let completed = completedMap[key] ?? (count * 25 * 60)
+        let focus = focusMap[key] ?? completed
+        return (count, focus, completed, max(0, focus - completed))
+    }
+
+    // MARK: Sound + notifications
+
+    func playChime() {
+        guard Prefs.soundEnabled else { return }
+        let path = "/System/Library/Sounds/Glass.aiff"
+        if let sound = NSSound(contentsOfFile: path, byReference: true) {
+            sound.play()
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    func requestNotificationPermission() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.getNotificationSettings { [weak self] settings in
+            self?.updateNotificationStatus(settings.authorizationStatus)
+            guard settings.authorizationStatus == .notDetermined else { return }
+            center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+                if let error {
+                    NSLog("Pomodoro: notification authorization error %@", String(describing: error))
+                }
+                self?.updateNotificationStatus(granted ? .authorized : .denied)
+            }
+        }
+    }
+
+    @objc func sendTestNotification() {
+        notify(title: "🍅 番茄钟通知测试", body: "看到这条横幅，说明系统通知已经正常开启")
+    }
+
+    @objc func requestNotificationsNow() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+            if let error {
+                NSLog("Pomodoro: notification authorization error %@", String(describing: error))
+            }
+            self.updateNotificationStatus(granted ? .authorized : .denied)
+        }
+    }
+
+    func updateNotificationStatus(_ status: UNAuthorizationStatus) {
+        DispatchQueue.main.async {
+            self.notificationStatus = status
+            Prefs.d.set(status.rawValue, forKey: "notificationStatusRaw")
+        }
+    }
+
+    @objc func openNotificationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.kelsonz.pomodoro.timer") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func notify(title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list])
+    }
+}
+
+// MARK: - Entry point
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()

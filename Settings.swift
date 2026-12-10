@@ -1,0 +1,365 @@
+import Cocoa
+import EventKit
+
+// MARK: - Rest schedule
+
+struct RestWindow {
+    let start: Int   // minutes from midnight
+    let end: Int     // minutes from midnight, may be smaller (overnight)
+
+    func contains(_ minutes: Int) -> Bool {
+        guard start != end else { return true }
+        if start < end {
+            return minutes >= start && minutes < end
+        }
+        return minutes >= start || minutes < end
+    }
+
+    var duration: TimeInterval {
+        let span = (end - start + 24 * 60) % (24 * 60)
+        return TimeInterval(max(1, span) * 60)
+    }
+
+    func endDate(from now: Date, calendar: Calendar = .current) -> Date {
+        let startOfDay = calendar.startOfDay(for: now)
+        guard var end = calendar.date(byAdding: .minute, value: end, to: startOfDay) else { return now }
+        if end <= now {
+            end = calendar.date(byAdding: .day, value: 1, to: end) ?? end
+        }
+        return end
+    }
+}
+
+enum RestState {
+    case none
+    case resting(label: String, end: Date, total: TimeInterval)
+
+    var isResting: Bool {
+        if case .none = self { return false }
+        return true
+    }
+
+    func remaining(from now: Date) -> TimeInterval {
+        switch self {
+        case .none: return 0
+        case let .resting(_, end, _): return max(0, end.timeIntervalSince(now))
+        }
+    }
+}
+
+func parseRestWindows(_ text: String) -> [RestWindow] {
+    var windows: [RestWindow] = []
+    for line in text.split(whereSeparator: { $0 == "\n" || $0 == "," || $0 == ";" }) {
+        let parts = line.split(separator: "-")
+        guard parts.count == 2 else { continue }
+        let startParts = parts[0].trimmingCharacters(in: .whitespaces).split(separator: ":")
+        let endParts = parts[1].trimmingCharacters(in: .whitespaces).split(separator: ":")
+        guard startParts.count == 2, endParts.count == 2,
+              let sh = Int(startParts[0]), let sm = Int(startParts[1]),
+              let eh = Int(endParts[0]), let em = Int(endParts[1]) else { continue }
+        windows.append(RestWindow(start: sh * 60 + sm, end: eh * 60 + em))
+    }
+    return windows
+}
+
+func evaluateRestState(at date: Date) -> RestState {
+    let calendar = Calendar.current
+    let comps = calendar.dateComponents([.hour, .minute, .weekday], from: date)
+    let minutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+    let key = Prefs.key(for: date)
+
+    if Prefs.holidays.contains(key) {
+        let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date)) ?? date
+        return .resting(label: "节假日", end: end, total: max(60, end.timeIntervalSince(date)))
+    }
+
+    if Prefs.restOnWeekends, let weekday = comps.weekday, weekday == 1 || weekday == 7 {
+        let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date)) ?? date
+        return .resting(label: "周末", end: end, total: max(60, end.timeIntervalSince(date)))
+    }
+
+    for window in Prefs.restWindows where window.contains(minutes) {
+        let end = window.endDate(from: date)
+        let total = max(60, end.timeIntervalSince(date))
+        return .resting(label: "休息时段", end: end, total: total)
+    }
+    return .none
+}
+
+// MARK: - Calendar sync
+
+final class CalendarSync {
+    static let shared = CalendarSync()
+
+    private let store = EKEventStore()
+
+    var isAuthorized: Bool {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        if #available(macOS 14.0, *) {
+            return status == .fullAccess || status == .writeOnly
+        }
+        return status == .authorized
+    }
+
+    var statusText: String {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        if #available(macOS 14.0, *) {
+            switch status {
+            case .notDetermined: return "未授权"
+            case .denied: return "已拒绝（去系统设置开启）"
+            case .restricted: return "受系统限制"
+            case .fullAccess: return "已授权"
+            case .writeOnly: return "仅写入权限"
+            @unknown default: return "未知"
+            }
+        }
+        switch status {
+        case .notDetermined: return "未授权"
+        case .denied: return "已拒绝（去系统设置开启）"
+        case .restricted: return "受系统限制"
+        case .authorized: return "已授权"
+        default: return "未知"
+        }
+    }
+
+    func requestAccess(completion: ((Bool) -> Void)? = nil) {
+        if #available(macOS 14.0, *) {
+            store.requestFullAccessToEvents { granted, error in
+                if let error {
+                    NSLog("Pomodoro calendar: %@", String(describing: error))
+                }
+                DispatchQueue.main.async { completion?(granted) }
+            }
+        } else {
+            store.requestAccess(to: .event) { granted, error in
+                if let error {
+                    NSLog("Pomodoro calendar: %@", String(describing: error))
+                }
+                DispatchQueue.main.async { completion?(granted) }
+            }
+        }
+    }
+
+    /// Writes a finished pomodoro into the calendar as a focus record.
+    func logFocus(start: Date, end: Date, minutes: Int) {
+        guard Prefs.calendarSyncEnabled, isAuthorized else { return }
+
+        let event = EKEvent(eventStore: store)
+        event.title = "🍅 专注 \(minutes) 分钟"
+        event.startDate = start
+        event.endDate = end
+        event.notes = "由番茄钟自动记录"
+        if let calendar = targetCalendar() {
+            event.calendar = calendar
+        }
+        do {
+            try store.save(event, span: .thisEvent)
+        } catch {
+            NSLog("Pomodoro calendar save failed: %@", String(describing: error))
+        }
+    }
+
+    private func targetCalendar() -> EKCalendar? {
+        if let existing = store.calendars(for: .event).first(where: { $0.title == "番茄钟" }) {
+            return existing
+        }
+        guard let source = store.defaultCalendarForNewEvents?.source else {
+            return store.defaultCalendarForNewEvents
+        }
+        let calendar = EKCalendar(for: .event, eventStore: store)
+        calendar.title = "番茄钟"
+        calendar.source = source
+        do {
+            try store.saveCalendar(calendar, commit: true)
+            return calendar
+        } catch {
+            NSLog("Pomodoro calendar create failed: %@", String(describing: error))
+            return store.defaultCalendarForNewEvents
+        }
+    }
+}
+
+// MARK: - Settings window
+
+final class SettingsWindow: NSPanel {
+    var onSave: (() -> Void)?
+
+    private let focusField = SettingsWindow.numberField()
+    private let shortField = SettingsWindow.numberField()
+    private let longField = SettingsWindow.numberField()
+    private let windowsField = SettingsWindow.textField()
+    private let holidaysField = SettingsWindow.textField()
+    private let weekendCheck = NSButton(checkboxWithTitle: "周末全天休息", target: nil, action: nil)
+    private let calendarCheck = NSButton(checkboxWithTitle: "完成的番茄钟写入日历", target: nil, action: nil)
+    private let calendarStatus = NSTextField(labelWithString: "")
+
+    private static let size = NSSize(width: 520, height: 452)
+
+    init() {
+        super.init(contentRect: NSRect(origin: .zero, size: SettingsWindow.size),
+                   styleMask: [.titled, .closable, .fullSizeContentView],
+                   backing: .buffered,
+                   defer: false)
+        title = "设置"
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = true
+        isReleasedWhenClosed = false
+        isMovableByWindowBackground = true
+        center()
+
+        let width = SettingsWindow.size.width
+        let height = SettingsWindow.size.height
+
+        let content = GlassBackground(cornerRadius: 24)
+        content.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        contentView = content
+
+        let heading = NSTextField(labelWithString: "设置")
+        heading.font = .systemFont(ofSize: 18, weight: .semibold)
+        heading.frame = NSRect(x: 24, y: height - 56, width: 200, height: 24)
+
+        let durationTitle = sectionLabel("时长")
+        durationTitle.frame = NSRect(x: 24, y: height - 94, width: 200, height: 16)
+
+        let focusLabel = rowLabel("专注")
+        focusLabel.frame = NSRect(x: 24, y: height - 122, width: 40, height: 18)
+        focusField.frame = NSRect(x: 66, y: height - 126, width: 50, height: 22)
+        let focusUnit = rowLabel("分钟")
+        focusUnit.frame = NSRect(x: 120, y: height - 122, width: 30, height: 18)
+
+        let shortLabel = rowLabel("短休息")
+        shortLabel.frame = NSRect(x: 170, y: height - 122, width: 48, height: 18)
+        shortField.frame = NSRect(x: 218, y: height - 126, width: 50, height: 22)
+        let shortUnit = rowLabel("分钟")
+        shortUnit.frame = NSRect(x: 272, y: height - 122, width: 30, height: 18)
+
+        let longLabel = rowLabel("长休息")
+        longLabel.frame = NSRect(x: 322, y: height - 122, width: 48, height: 18)
+        longField.frame = NSRect(x: 370, y: height - 126, width: 50, height: 22)
+        let longUnit = rowLabel("分钟")
+        longUnit.frame = NSRect(x: 424, y: height - 122, width: 30, height: 18)
+
+        let restTitle = sectionLabel("硬性休息")
+        restTitle.frame = NSRect(x: 24, y: height - 196, width: 200, height: 16)
+
+        let windowsLabel = rowLabel("休息时段")
+        windowsLabel.frame = NSRect(x: 24, y: height - 224, width: 70, height: 18)
+        windowsField.frame = NSRect(x: 100, y: height - 227, width: 396, height: 22)
+        windowsField.placeholderString = "12:00-13:30, 22:30-07:00"
+
+        weekendCheck.frame = NSRect(x: 24, y: height - 254, width: 180, height: 20)
+
+        let holidaysLabel = rowLabel("节假日")
+        holidaysLabel.frame = NSRect(x: 24, y: height - 286, width: 70, height: 18)
+        holidaysField.frame = NSRect(x: 100, y: height - 289, width: 396, height: 22)
+        holidaysField.placeholderString = "2026-01-01, 2026-02-17"
+
+        let hint = NSTextField(labelWithString: "时段格式 HH:mm-HH:mm；节假日格式 yyyy-MM-dd，多项用逗号分隔")
+        hint.font = .systemFont(ofSize: 10.5)
+        hint.textColor = .tertiaryLabelColor
+        hint.frame = NSRect(x: 100, y: height - 310, width: 396, height: 14)
+
+        let calendarTitle = sectionLabel("日历")
+        calendarTitle.frame = NSRect(x: 24, y: height - 346, width: 200, height: 16)
+
+        calendarCheck.frame = NSRect(x: 24, y: height - 374, width: 260, height: 20)
+
+        let authButton = makeGlassButton(title: "请求权限", target: self, action: #selector(requestCalendar))
+        authButton.controlSize = .regular
+        authButton.frame = NSRect(x: 24, y: height - 406, width: 92, height: 24)
+
+        calendarStatus.font = .systemFont(ofSize: 11)
+        calendarStatus.textColor = .secondaryLabelColor
+        calendarStatus.frame = NSRect(x: 128, y: height - 402, width: 360, height: 16)
+
+        let cancel = makeGlassButton(title: "取消", target: self, action: #selector(cancel))
+        cancel.controlSize = .regular
+        cancel.frame = NSRect(x: width - 172, y: 20, width: 62, height: 26)
+
+        let save = makeGlassButton(title: "保存", target: self, action: #selector(save))
+        save.controlSize = .regular
+        save.bezelColor = Phase.focus.accent
+        save.frame = NSRect(x: width - 100, y: 20, width: 76, height: 26)
+
+        let views: [NSView] = [heading, durationTitle, focusLabel, focusField, focusUnit,
+                               shortLabel, shortField, shortUnit, longLabel, longField, longUnit,
+                               restTitle, windowsLabel, windowsField, weekendCheck,
+                               holidaysLabel, holidaysField, hint,
+                               calendarTitle, calendarCheck, authButton, calendarStatus,
+                               cancel, save]
+        for view in views {
+            content.addSubview(view)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func textField() -> NSTextField {
+        let field = NSTextField()
+        field.font = .systemFont(ofSize: 12)
+        field.isEditable = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        return field
+    }
+
+    private static func numberField() -> NSTextField {
+        let field = textField()
+        field.alignment = .center
+        return field
+    }
+
+    private func sectionLabel(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        return label
+    }
+
+    private func rowLabel(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .labelColor
+        return label
+    }
+
+    func loadValues() {
+        focusField.stringValue = String(Prefs.focusMinutes)
+        shortField.stringValue = String(Prefs.shortMinutes)
+        longField.stringValue = String(Prefs.longMinutes)
+        windowsField.stringValue = Prefs.restWindowsText
+        holidaysField.stringValue = Prefs.holidayDatesText
+        weekendCheck.state = Prefs.restOnWeekends ? .on : .off
+        calendarCheck.state = Prefs.calendarSyncEnabled ? .on : .off
+        calendarStatus.stringValue = CalendarSync.shared.statusText
+    }
+
+    @objc private func save() {
+        Prefs.d.set(clamp(Int(focusField.stringValue) ?? 25, 1, 180), forKey: "focusMinutes")
+        Prefs.d.set(clamp(Int(shortField.stringValue) ?? 5, 1, 60), forKey: "shortMinutes")
+        Prefs.d.set(clamp(Int(longField.stringValue) ?? 15, 1, 120), forKey: "longMinutes")
+        Prefs.d.set(windowsField.stringValue, forKey: "restWindows")
+        Prefs.d.set(holidaysField.stringValue, forKey: "holidayDates")
+        Prefs.d.set(weekendCheck.state == .on, forKey: "restOnWeekends")
+        Prefs.d.set(calendarCheck.state == .on, forKey: "calendarSyncEnabled")
+        onSave?()
+        close()
+    }
+
+    @objc private func cancel() {
+        close()
+    }
+
+    @objc private func requestCalendar() {
+        CalendarSync.shared.requestAccess { [weak self] granted in
+            self?.calendarStatus.stringValue = granted ? "已授权" : CalendarSync.shared.statusText
+        }
+    }
+
+    private func clamp(_ value: Int, _ lower: Int, _ upper: Int) -> Int {
+        min(upper, max(lower, value))
+    }
+}
