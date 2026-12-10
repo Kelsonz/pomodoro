@@ -8,7 +8,7 @@ macOS 菜单栏番茄钟。`⌘Space` 打开 Spotlight，输入「番茄」回�
 
 ## 下载
 
-从 [Releases](https://github.com/Kelsonz/pomodoro/releases/latest) 下载 `Pomodoro-1.0.0.dmg`，打开后把「番茄钟」拖进 Applications。
+从 [Releases](https://github.com/Kelsonz/pomodoro/releases/latest) 下载最新的 `Pomodoro-*.dmg`，打开后把「番茄钟」拖进 Applications。
 
 > 当前是 ad-hoc 签名、未公证。首次打开需要在 Finder 里右键 → 打开 → 再点「打开」，
 > 或执行一次 `xattr -dr com.apple.quarantine "/Applications/番茄钟.app"`。
@@ -72,7 +72,9 @@ macOS 菜单栏番茄钟。`⌘Space` 打开 Spotlight，输入「番茄」回�
 完成的专注会写成一条日历事件：
 
 - 标题 `🍅 专注 25 分钟`，起止时间对应实际专注区间
-- 优先写入名为「番茄钟」的日历（不存在会自动创建），否则用系统默认日历
+- 优先复用名为「番茄钟」的日历；不存在时，在**默认日历所在的账户**里创建（iCloud / 本地 / 其他），
+  并从系统日历调色板里挑一个**你现有日历还没用过的颜色**，放在一起不突兀
+- 如果该账户不允许创建日历，就退回默认日历写入事件
 - 首次运行请求日历权限；也可在 设置 → 日历 → 请求权限 手动触发
 
 ## 系统要求

@@ -159,23 +159,83 @@ final class CalendarSync {
         }
     }
 
+    /// A short description of where events will land, for the settings window.
+    var targetDescription: String {
+        let calendars = store.calendars(for: .event)
+        if let existing = calendars.first(where: { $0.title == "番茄钟" }) {
+            return "番茄钟（\(existing.source.title)）"
+        }
+        if let fallback = store.defaultCalendarForNewEvents {
+            return "新建于 \(fallback.source.title)，失败则写入「\(fallback.title)」"
+        }
+        return "未找到可写日历"
+    }
+
+    /// Reuses the existing "番茄钟" calendar, otherwise creates one in the same
+    /// account as the user's default calendar and picks a colour that fits the
+    /// palette already in use by their other calendars.
     private func targetCalendar() -> EKCalendar? {
-        if let existing = store.calendars(for: .event).first(where: { $0.title == "番茄钟" }) {
+        let calendars = store.calendars(for: .event)
+        if let existing = calendars.first(where: { $0.title == "番茄钟" && $0.allowsContentModifications }) {
             return existing
         }
-        guard let source = store.defaultCalendarForNewEvents?.source else {
-            return store.defaultCalendarForNewEvents
+
+        let fallback = store.defaultCalendarForNewEvents
+            ?? calendars.first(where: { $0.allowsContentModifications })
+
+        guard let source = preferredSource(calendars: calendars, fallback: fallback) else {
+            return fallback
         }
+
         let calendar = EKCalendar(for: .event, eventStore: store)
         calendar.title = "番茄钟"
         calendar.source = source
+        calendar.color = pickColor(existing: calendars)
         do {
             try store.saveCalendar(calendar, commit: true)
             return calendar
         } catch {
             NSLog("Pomodoro calendar create failed: %@", String(describing: error))
-            return store.defaultCalendarForNewEvents
+            return fallback
         }
+    }
+
+    private func preferredSource(calendars: [EKCalendar], fallback: EKCalendar?) -> EKSource? {
+        if let source = fallback?.source {
+            return source
+        }
+        let writable = calendars.filter { $0.allowsContentModifications }
+        let grouped = Dictionary(grouping: writable) { source in
+            "\(source.source.sourceType.rawValue)-\(source.source.title)"
+        }
+        return grouped.max { $0.value.count < $1.value.count }?.value.first?.source
+    }
+
+    /// Picks the first colour from the macOS calendar palette that no existing
+    /// calendar is using yet, so the new calendar looks native next to them.
+    private func pickColor(existing calendars: [EKCalendar]) -> NSColor {
+        let used = calendars.compactMap { $0.color }
+        let palette: [NSColor] = [
+            NSColor(srgbRed: 0.91, green: 0.30, blue: 0.25, alpha: 1), // 番茄红
+            NSColor(srgbRed: 0.95, green: 0.55, blue: 0.18, alpha: 1), // 橙
+            NSColor(srgbRed: 0.87, green: 0.36, blue: 0.56, alpha: 1), // 粉
+            NSColor(srgbRed: 0.48, green: 0.36, blue: 0.78, alpha: 1), // 紫
+            NSColor(srgbRed: 0.20, green: 0.55, blue: 0.78, alpha: 1), // 蓝
+            NSColor(srgbRed: 0.24, green: 0.62, blue: 0.46, alpha: 1), // 绿
+            NSColor(srgbRed: 0.62, green: 0.48, blue: 0.32, alpha: 1), // 棕
+        ]
+        for candidate in palette where used.allSatisfy({ colorDistance(candidate, $0) > 0.18 }) {
+            return candidate
+        }
+        return palette.first ?? .systemRed
+    }
+
+    private func colorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
+        guard let a = lhs.usingColorSpace(.sRGB), let b = rhs.usingColorSpace(.sRGB) else { return 1 }
+        let dr = a.redComponent - b.redComponent
+        let dg = a.greenComponent - b.greenComponent
+        let db = a.blueComponent - b.blueComponent
+        return (dr * dr + dg * dg + db * db).squareRoot()
     }
 }
 
@@ -334,7 +394,7 @@ final class SettingsWindow: NSPanel {
         holidaysField.stringValue = Prefs.holidayDatesText
         weekendCheck.state = Prefs.restOnWeekends ? .on : .off
         calendarCheck.state = Prefs.calendarSyncEnabled ? .on : .off
-        calendarStatus.stringValue = CalendarSync.shared.statusText
+        calendarStatus.stringValue = "\(CalendarSync.shared.statusText) · \(CalendarSync.shared.targetDescription)"
     }
 
     @objc private func save() {
