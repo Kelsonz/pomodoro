@@ -104,6 +104,11 @@ macOS 菜单栏番茄钟。`⌘Space` 打开 Spotlight，输入「番茄」回�
 - 数据：`~/Library/Preferences/com.kelsonz.pomodoro.timer.plist`
 - 卸载：退出 App，把 `/Applications/番茄钟.app` 拖进废纸篓，按需删除上面的 plist
 
+## 许可证
+
+[Apache License 2.0](LICENSE)，版权与归属见 [NOTICE](NOTICE)。分发时请保留 `LICENSE` 与 `NOTICE`；
+安装包内的 `番茄钟.app/Contents/Resources/` 也包含了这两份文件。
+
 ## 已知限制
 
 - 默认把周末视为全天休息；周末工作时用菜单「忽略本次休息」，或到设置里关掉「周末全天休息」

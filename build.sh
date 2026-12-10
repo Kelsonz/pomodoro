@@ -30,6 +30,8 @@ lipo -create -output "$APP/Contents/MacOS/$EXE_NAME" \
   ".build/bin/Pomodoro-arm64" ".build/bin/Pomodoro-x86_64"
 
 cp Info.plist "$APP/Contents/Info.plist"
+[ -f LICENSE ] && cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+[ -f NOTICE ] && cp NOTICE "$APP/Contents/Resources/NOTICE.txt"
 
 echo "==> icon"
 if [ ! -f AppIcon-1024.png ]; then
