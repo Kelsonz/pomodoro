@@ -6,3 +6,8 @@ dist/
 .DS_Store
 
 .profile-sync/
+
+.backdrop*
+hero_full.png
+panel_*.png
+windowlist*
