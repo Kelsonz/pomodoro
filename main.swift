@@ -14,6 +14,19 @@ let focusMoods = ["(๑•̀ㅂ•́)و✧", "(ง •̀_•́)ง", "( ˘•ω�
 let breakMoods = ["(っ˘ω˘ς )", "( ˘▽˘)っ♨", "(￣▽￣)ノ", "(－_－) zzZ", "(ᵕ—ᴗ—)", "(´｡• ᵕ •｡`)", "( ˘ ³˘)♥"]
 let restMoods = ["(－_－) zzZ", "( ˘ω˘ )…", "(￣o￣) zzZ", "(´-ω-`)", "(ᵕ—ᴗ—)…", "(∪.∪ )...zzz"]
 
+let scheduleNamePool = [
+    "（￣ー￣）今天也在假装努力", "（´-`）先坐一会儿", "（・ω・）慢慢来，比较快", "（￣▽￣）摸鱼也要有节奏", "（´・ω・`）认真发呆",
+    "（｀・ω・´）装模作样", "（￣～￣）沉默地干活", "（・_・）今天不想说话", "（¬_¬）假装很专注", "（￣ω￣）安静地卷",
+    "（´∀｀）慢慢摸", "（￣^￣）不想被打扰", "（・へ・）面无表情地加油", "（￣ ￣）冷眼旁观", "（´ω`）先做五分钟",
+    "（￣ー￣）今天也要稳住", "（・ω・）平平淡淡才是真", "（￣▽￣）反正也不会更糟", "（´-`）假装很有计划", "（・_・）认真拖延",
+    "（￣ω￣）冷静地摆烂", "（´・ω・`）先喝口水", "（￣^￣）不想解释", "（・へ・）面无表情地努力", "（￣ ￣）看淡一切",
+    "（´ω`）今天也要早点睡", "（￣ー￣）不急，慢慢来", "（・ω・）做一点算一点", "（￣▽￣）摸鱼大师", "（´-`）假装很忙",
+    "（・_・）面无表情地卷", "（￣ω￣）冷静一下", "（´∀｀）今天也要稳住", "（￣^￣）不想上班", "（・へ・）安静地熬",
+    "（￣ ￣）事不关己", "（´ω`）先活过这一小时", "（￣ー￣）今天也要假装", "（・ω・）慢慢磨", "（￣▽￣）随便做做",
+    "（´-`）先坐满二十五分钟", "（・_・）认真走神", "（￣ω￣）冷静地摸", "（´・ω・`）今天也要活着", "（￣^￣）不想理人",
+    "（・へ・）面无表情地活着", "（￣ ￣）就这样吧", "（´ω`）先发会儿呆", "（￣ー￣）再撑一下", "（・ω・）今天也还行",
+]
+
 let presets: [Preset] = [
     Preset(name: "经典 25 / 5 / 15", focus: 25, short: 5, long: 15),
     Preset(name: "深度 50 / 10 / 20", focus: 50, short: 10, long: 20),
@@ -36,6 +49,8 @@ struct Prefs {
             "holidayDates": "",
             "restOnWeekends": true,
             "calendarSyncEnabled": true,
+            "calendarIdentifier": CalendarTarget.autoIdentifier,
+            "eventTitle": "",
         ])
     }
 
@@ -49,6 +64,8 @@ struct Prefs {
     static var holidayDatesText: String { d.string(forKey: "holidayDates") ?? "" }
     static var restOnWeekends: Bool { d.bool(forKey: "restOnWeekends") }
     static var calendarSyncEnabled: Bool { d.bool(forKey: "calendarSyncEnabled") }
+    static var calendarIdentifier: String { d.string(forKey: "calendarIdentifier") ?? CalendarTarget.autoIdentifier }
+    static var eventTitle: String { d.string(forKey: "eventTitle") ?? "" }
 
     static var restWindows: [RestWindow] { parseRestWindows(restWindowsText) }
     static var holidays: Set<String> {
@@ -193,7 +210,7 @@ final class RingView: NSView {
 
 // MARK: - App
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSTextFieldDelegate {
     var statusItem: NSStatusItem!
     var panel: Panel!
     var ringView: RingView!
@@ -223,6 +240,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     var restOverride = false
     var resetButton: NSButton!
     var skipButton: NSButton!
+    var calendarButton: NSButton!
+    var titleField: NSTextField!
+    var sessionScheduleTitle = ""
 
     // MARK: Lifecycle
 
@@ -239,7 +259,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         bootstrapSession()
         presentPanel(activating: false)
         if Prefs.calendarSyncEnabled {
-            CalendarSync.shared.requestAccess()
+            CalendarSync.shared.requestAccess { [weak self] _ in
+                DispatchQueue.main.async { self?.refreshCalendarMenu() }
+            }
         }
 
         if CommandLine.arguments.contains("-showSettings") {
@@ -281,6 +303,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         totalSeconds = durationSeconds(for: phase)
         remaining = totalSeconds
         running = autostart
+        if phase == .focus && Prefs.eventTitle.isEmpty {
+            sessionScheduleTitle = scheduleNamePool.randomElement() ?? "专注 \(Prefs.focusMinutes) 分钟"
+        }
         updateMood()
         Prefs.saveSession(phase: phase, total: totalSeconds, remaining: remaining, running: running)
         refresh()
@@ -333,7 +358,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             recordCompletion()
             CalendarSync.shared.logFocus(start: Date().addingTimeInterval(-Double(totalSeconds)),
                                          end: Date(),
-                                         minutes: max(1, totalSeconds / 60))
+                                         minutes: max(1, totalSeconds / 60),
+                                         title: currentEventTitle(minutes: max(1, totalSeconds / 60)))
             let count = completedToday()
             if count % Prefs.cycles == 0 {
                 notify(title: "🍅 专注完成", body: "已完成 \(count) 个番茄钟，去长休息 \(Prefs.longMinutes) 分钟")
@@ -357,6 +383,136 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             panel.orderFrontRegardless()
         }
         scheduleAutoHide(after: 6)
+    }
+
+    // MARK: Calendar target + event name
+
+    func dotImage(_ color: NSColor) -> NSImage {
+        let image = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    func defaultEventTitle() -> String {
+        if sessionScheduleTitle.isEmpty {
+            sessionScheduleTitle = scheduleNamePool.randomElement() ?? "专注 \(Prefs.focusMinutes) 分钟"
+        }
+        return sessionScheduleTitle
+    }
+
+    func effectiveTitle() -> String {
+        let custom = Prefs.eventTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? defaultEventTitle() : custom
+    }
+
+    func refreshTitleField() {
+        guard let field = titleField, field.currentEditor() == nil else { return }
+        let text = effectiveTitle()
+        if field.stringValue != text {
+            field.stringValue = text
+        }
+    }
+
+    func refreshCalendarMenu() {
+        guard calendarButton != nil else { return }
+        let enabled = Prefs.calendarSyncEnabled
+        calendarButton.isEnabled = enabled
+        titleField?.isEnabled = enabled
+
+        if !enabled {
+            calendarButton.title = "已关闭"
+            refreshTitleField()
+            return
+        }
+        if !CalendarSync.shared.isAuthorized {
+            calendarButton.title = "未授权"
+            refreshTitleField()
+            return
+        }
+        CalendarSync.shared.migrateLegacyCalendarName()
+        let name = CalendarSync.shared.selectedCalendar?.title ?? CalendarSync.defaultCalendarName
+        calendarButton.title = "\(name)"
+        refreshTitleField()
+    }
+
+    @objc func showCalendarMenu() {
+        guard Prefs.calendarSyncEnabled else {
+            showSettings()
+            return
+        }
+        if !CalendarSync.shared.isAuthorized {
+            CalendarSync.shared.requestAccess { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.refreshCalendarMenu()
+                    self?.showCalendarMenu()
+                }
+            }
+            return
+        }
+
+        CalendarSync.shared.migrateLegacyCalendarName()
+        let menu = NSMenu()
+
+        if !CalendarSync.shared.hasDefaultCalendar {
+            let auto = NSMenuItem(title: "\(CalendarSync.defaultCalendarName)（自动创建）",
+                                  action: #selector(selectCalendarItem(_:)), keyEquivalent: "")
+            auto.target = self
+            auto.representedObject = CalendarTarget.autoIdentifier
+            menu.addItem(auto)
+            menu.addItem(.separator())
+        }
+
+        let selected = CalendarSync.shared.selectedCalendar?.calendarIdentifier
+        for calendar in CalendarSync.shared.writableCalendars {
+            let item = NSMenuItem(title: calendar.title,
+                                  action: #selector(selectCalendarItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = calendar.calendarIdentifier
+            if let color = calendar.color {
+                item.image = dotImage(color)
+            }
+            item.state = calendar.calendarIdentifier == selected ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+        let settings = NSMenuItem(title: "日历设置…", action: #selector(showSettings), keyEquivalent: "")
+        settings.target = self
+        menu.addItem(settings)
+
+        menu.popUp(positioning: nil,
+                   at: NSPoint(x: 0, y: calendarButton.bounds.height + 6),
+                   in: calendarButton)
+    }
+
+    @objc func selectCalendarItem(_ sender: NSMenuItem) {
+        guard let identifier = sender.representedObject as? String else { return }
+        CalendarSync.shared.select(identifier: identifier)
+        refreshCalendarMenu()
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField, field === titleField else { return }
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            Prefs.d.set("", forKey: "eventTitle")
+            sessionScheduleTitle = scheduleNamePool.randomElement() ?? "专注 \(Prefs.focusMinutes) 分钟"
+        } else if text == defaultEventTitle() && Prefs.eventTitle.isEmpty {
+            // Left untouched: keep the rolled name for this session.
+        } else {
+            Prefs.d.set(text, forKey: "eventTitle")
+        }
+        refreshTitleField()
+    }
+
+    func currentEventTitle(minutes: Int) -> String {
+        let custom = Prefs.eventTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !custom.isEmpty { return custom }
+        return sessionScheduleTitle.isEmpty ? "专注 \(minutes) 分钟" : sessionScheduleTitle
     }
 
     // MARK: Session persistence & rest schedule
@@ -408,7 +564,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                 if saved.phase == .focus {
                     CalendarSync.shared.logFocus(start: Date().addingTimeInterval(-Double(totalSeconds)),
                                                  end: Date(),
-                                                 minutes: max(1, totalSeconds / 60))
+                                                 minutes: max(1, totalSeconds / 60),
+                                                 title: currentEventTitle(minutes: max(1, totalSeconds / 60)))
                 }
                 begin(phase: nextPhase(afterCompleting: saved.phase), autostart: false)
                 return
@@ -496,6 +653,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             Prefs.saveSession(phase: phase, total: totalSeconds, remaining: remaining, running: false)
         }
         refresh()
+        refreshCalendarMenu()
         refreshStatsIfVisible()
     }
 
@@ -701,7 +859,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     // MARK: Panel
 
     func buildPanel() {
-        let size = NSSize(width: 300, height: 396)
+        let size = NSSize(width: 300, height: 426)
         panel = Panel(contentRect: NSRect(origin: .zero, size: size),
                       styleMask: [.borderless],
                       backing: .buffered,
@@ -765,6 +923,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         tomatoRow.spacing = 2
         tomatoRow.alignment = .centerY
 
+        calendarButton = FirstMouseButton(title: "工作日", target: self, action: #selector(showCalendarMenu))
+        calendarButton.isBordered = false
+        calendarButton.font = .systemFont(ofSize: 10.5, weight: .regular)
+        calendarButton.contentTintColor = .tertiaryLabelColor
+        calendarButton.setButtonType(.momentaryChange)
+        calendarButton.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: "写入的日历")
+        calendarButton.imagePosition = .imageLeading
+        calendarButton.imageScaling = .scaleProportionallyDown
+        calendarButton.setContentHuggingPriority(.required, for: .horizontal)
+        calendarButton.lineBreakMode = .byTruncatingTail
+        calendarButton.widthAnchor.constraint(lessThanOrEqualToConstant: 120).isActive = true
+        calendarButton.toolTip = "选择写入的日历"
+
+        titleField = NSTextField()
+        titleField.font = .systemFont(ofSize: 10.5)
+        titleField.textColor = .tertiaryLabelColor
+        titleField.isBordered = false
+        titleField.isBezeled = false
+        titleField.drawsBackground = false
+        titleField.focusRingType = .none
+        titleField.delegate = self
+        titleField.lineBreakMode = .byTruncatingTail
+        titleField.alignment = .center
+        titleField.stringValue = effectiveTitle()
+        titleField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        titleField.toolTip = "本次日程名称，点击修改"
+        titleField.widthAnchor.constraint(equalToConstant: 220).isActive = true
+
+        let scheduleRow = NSStackView(views: [calendarButton, titleField])
+        scheduleRow.orientation = .vertical
+        scheduleRow.spacing = 2
+        scheduleRow.alignment = .centerX
+        scheduleRow.distribution = .fill
+
         primaryButton = makeGlassButton(title: "暂停", target: self, action: #selector(toggleRun), keyEquivalent: "\r")
         resetButton = makeGlassButton(title: "重置", target: self, action: #selector(resetCurrent))
         skipButton = makeGlassButton(title: "跳过", target: self, action: #selector(skipPhase))
@@ -788,7 +980,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         statsButton.font = .systemFont(ofSize: 11, weight: .medium)
         statsButton.contentTintColor = .secondaryLabelColor
 
-        for view in [phaseLabel, moodLabel, ringView, timeLabel, todayBar, tomatoRow, buttons, caption, statsButton] {
+        for view in [phaseLabel, moodLabel, ringView, timeLabel, todayBar, tomatoRow, scheduleRow, buttons, caption, statsButton] {
             view!.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view!)
         }
@@ -801,7 +993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             moodLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             moodLabel.widthAnchor.constraint(equalToConstant: 110),
 
-            ringView.topAnchor.constraint(equalTo: phaseLabel.bottomAnchor, constant: 16),
+            ringView.topAnchor.constraint(equalTo: scheduleRow.bottomAnchor, constant: 10),
             ringView.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             ringView.widthAnchor.constraint(equalToConstant: 200),
             ringView.heightAnchor.constraint(equalToConstant: 200),
@@ -818,6 +1010,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             tomatoRow.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             tomatoRow.heightAnchor.constraint(equalToConstant: 20),
 
+            scheduleRow.topAnchor.constraint(equalTo: phaseLabel.bottomAnchor, constant: 8),
+            scheduleRow.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+
             buttons.topAnchor.constraint(equalTo: tomatoRow.bottomAnchor, constant: 18),
             buttons.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             buttons.widthAnchor.constraint(equalToConstant: 232),
@@ -829,6 +1024,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             statsButton.centerYAnchor.constraint(equalTo: caption.centerYAnchor),
             statsButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
         ])
+
+        panel.initialFirstResponder = nil
 
         let restored = panel.setFrameUsingName("PomodoroPanel")
         panel.setFrameAutosaveName("PomodoroPanel")
@@ -867,6 +1064,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             panel.orderFrontRegardless()
         }
         refresh()
+        refreshCalendarMenu()
+        panel.makeFirstResponder(nil)
         if !pointerInside {
             scheduleAutoHide(after: 8)
         }
@@ -1012,6 +1211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         primaryButton.bezelColor = phase.accent
 
         updateTodayRow()
+        refreshTitleField()
         refreshStatusTitle()
     }
 
@@ -1034,6 +1234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         skipButton.isEnabled = false
 
         updateTodayRow()
+        refreshTitleField()
         refreshStatusTitle()
     }
 

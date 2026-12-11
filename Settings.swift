@@ -88,8 +88,15 @@ func evaluateRestState(at date: Date) -> RestState {
 
 // MARK: - Calendar sync
 
+enum CalendarTarget {
+    /// Virtual choice: create/reuse the «🍅 番茄钟» calendar on first write.
+    static let autoIdentifier = "__auto__"
+}
+
 final class CalendarSync {
     static let shared = CalendarSync()
+    static let defaultCalendarName = "🍅 番茄钟"
+    static let legacyCalendarName = "番茄钟"
 
     private let store = EKEventStore()
 
@@ -140,16 +147,74 @@ final class CalendarSync {
         }
     }
 
-    /// Writes a finished pomodoro into the calendar as a focus record.
-    func logFocus(start: Date, end: Date, minutes: Int) {
+    // MARK: Calendars
+
+    var writableCalendars: [EKCalendar] {
+        guard isAuthorized else { return [] }
+        return store.calendars(for: .event)
+            .filter { $0.allowsContentModifications }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    var hasDefaultCalendar: Bool {
+        writableCalendars.contains { $0.title == Self.defaultCalendarName }
+    }
+
+    func calendar(withIdentifier identifier: String?) -> EKCalendar? {
+        guard let identifier, identifier != CalendarTarget.autoIdentifier else { return nil }
+        return writableCalendars.first { $0.calendarIdentifier == identifier }
+    }
+
+    var selectedCalendar: EKCalendar? {
+        if let calendar = calendar(withIdentifier: Prefs.d.string(forKey: "calendarIdentifier")) {
+            return calendar
+        }
+        return writableCalendars.first {
+            $0.title == Self.defaultCalendarName || $0.title == Self.legacyCalendarName
+        }
+    }
+
+    var selectedIdentifier: String {
+        Prefs.d.string(forKey: "calendarIdentifier") ?? CalendarTarget.autoIdentifier
+    }
+
+    func select(identifier: String) {
+        Prefs.d.set(identifier, forKey: "calendarIdentifier")
+    }
+
+    var targetDescription: String {
+        if let calendar = selectedCalendar {
+            return "\(calendar.title)（\(calendar.source.title)）"
+        }
+        return "\(Self.defaultCalendarName)（自动创建）"
+    }
+
+    /// Older versions created a calendar called «番茄钟»; rename it to the new default name.
+    func migrateLegacyCalendarName() {
+        guard isAuthorized else { return }
+        let calendars = store.calendars(for: .event)
+        guard !calendars.contains(where: { $0.title == Self.defaultCalendarName }),
+              let legacy = calendars.first(where: { $0.title == Self.legacyCalendarName && $0.allowsContentModifications }) else {
+            return
+        }
+        legacy.title = Self.defaultCalendarName
+        try? store.saveCalendar(legacy, commit: true)
+    }
+
+    // MARK: Writing
+
+    /// Writes a finished pomodoro into the selected (or default) calendar.
+    func logFocus(start: Date, end: Date, minutes: Int, title: String? = nil) {
         guard Prefs.calendarSyncEnabled, isAuthorized else { return }
 
         let event = EKEvent(eventStore: store)
-        event.title = "🍅 专注 \(minutes) 分钟"
+        let custom = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        event.title = custom.isEmpty ? "🍅 专注 \(minutes) 分钟" : custom
         event.startDate = start
         event.endDate = end
         event.notes = "由番茄钟自动记录"
-        if let calendar = targetCalendar() {
+
+        if let calendar = resolvedCalendar() {
             event.calendar = calendar
         }
         do {
@@ -159,24 +224,13 @@ final class CalendarSync {
         }
     }
 
-    /// A short description of where events will land, for the settings window.
-    var targetDescription: String {
-        let calendars = store.calendars(for: .event)
-        if let existing = calendars.first(where: { $0.title == "番茄钟" }) {
-            return "番茄钟（\(existing.source.title)）"
-        }
-        if let fallback = store.defaultCalendarForNewEvents {
-            return "新建于 \(fallback.source.title)，失败则写入「\(fallback.title)」"
-        }
-        return "未找到可写日历"
+    private func resolvedCalendar() -> EKCalendar? {
+        selectedCalendar ?? ensureDefaultCalendar()
     }
 
-    /// Reuses the existing "番茄钟" calendar, otherwise creates one in the same
-    /// account as the user's default calendar and picks a colour that fits the
-    /// palette already in use by their other calendars.
-    private func targetCalendar() -> EKCalendar? {
+    private func ensureDefaultCalendar() -> EKCalendar? {
         let calendars = store.calendars(for: .event)
-        if let existing = calendars.first(where: { $0.title == "番茄钟" && $0.allowsContentModifications }) {
+        if let existing = calendars.first(where: { $0.title == Self.defaultCalendarName && $0.allowsContentModifications }) {
             return existing
         }
 
@@ -188,11 +242,12 @@ final class CalendarSync {
         }
 
         let calendar = EKCalendar(for: .event, eventStore: store)
-        calendar.title = "番茄钟"
+        calendar.title = Self.defaultCalendarName
         calendar.source = source
         calendar.color = pickColor(existing: calendars)
         do {
             try store.saveCalendar(calendar, commit: true)
+            select(identifier: calendar.calendarIdentifier)
             return calendar
         } catch {
             NSLog("Pomodoro calendar create failed: %@", String(describing: error))
@@ -205,8 +260,8 @@ final class CalendarSync {
             return source
         }
         let writable = calendars.filter { $0.allowsContentModifications }
-        let grouped = Dictionary(grouping: writable) { source in
-            "\(source.source.sourceType.rawValue)-\(source.source.title)"
+        let grouped = Dictionary(grouping: writable) { calendar in
+            "\(calendar.source.sourceType.rawValue)-\(calendar.source.title)"
         }
         return grouped.max { $0.value.count < $1.value.count }?.value.first?.source
     }
