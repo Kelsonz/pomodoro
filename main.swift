@@ -53,6 +53,7 @@ struct Prefs {
             "eventTitle": "",
             "huaziSize": 15,
             "thumbnailMode": true,
+            "thumbnailSeconds": true,
         ])
     }
 
@@ -77,6 +78,7 @@ struct Prefs {
     }
     static var huaziSize: Int { max(11, min(22, d.integer(forKey: "huaziSize"))) }
     static var thumbnailMode: Bool { d.bool(forKey: "thumbnailMode") }
+    static var thumbnailSeconds: Bool { d.bool(forKey: "thumbnailSeconds") }
 
     static func color(from text: String) -> NSColor {
         let parts = text.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -268,6 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     var thumbDetailLabel: NSTextField!
     var thumbBar: ProgressLineView!
     var sessionScheduleTitle = ""
+    var lastExpandTime = Date.distantPast
+    var pixelTomato: PixelTomatoView?
 
     // MARK: Lifecycle
 
@@ -288,6 +292,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             CalendarSync.shared.requestAccess { [weak self] _ in
                 DispatchQueue.main.async { self?.refreshCalendarMenu() }
             }
+        }
+
+        if CommandLine.arguments.contains("-testDoubleClick") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.runDoubleClickTest() }
         }
 
         if CommandLine.arguments.contains("-showSettings") {
@@ -570,32 +578,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         doubleClick.numberOfClicksRequired = 2
         content.addGestureRecognizer(doubleClick)
 
-        let tomato = NSTextField(labelWithString: "🍅")
+        let tomato = PassthroughLabel(labelWithString: "🍅")
         tomato.font = .systemFont(ofSize: 15)
 
-        thumbTimeLabel = NSTextField(labelWithString: "25:00")
+        thumbTimeLabel = PassthroughLabel(labelWithString: "25:00")
         thumbTimeLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .medium)
         thumbTimeLabel.textColor = .labelColor
 
-        thumbDetailLabel = NSTextField(labelWithString: "")
+        let timeGroup = NSStackView(views: [tomato, thumbTimeLabel])
+        timeGroup.orientation = .horizontal
+        timeGroup.spacing = 4
+        timeGroup.alignment = .centerY
+
+        thumbDetailLabel = PassthroughLabel(labelWithString: "")
         thumbDetailLabel.lineBreakMode = .byTruncatingTail
         thumbDetailLabel.alignment = .left
 
-        for view in [tomato, thumbTimeLabel, thumbDetailLabel] {
+        let pixel = PixelTomatoView()
+        pixel.color = NSColor.labelColor.withAlphaComponent(0.5)
+        pixelTomato = pixel
+
+        for view in [timeGroup, thumbDetailLabel, pixel] {
             view!.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view!)
         }
 
         NSLayoutConstraint.activate([
-            tomato.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            tomato.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            timeGroup.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            timeGroup.centerYAnchor.constraint(equalTo: content.centerYAnchor),
 
-            thumbTimeLabel.leadingAnchor.constraint(equalTo: tomato.trailingAnchor, constant: 6),
-            thumbTimeLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-
-            thumbDetailLabel.leadingAnchor.constraint(equalTo: thumbTimeLabel.trailingAnchor, constant: 10),
-            thumbDetailLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            thumbDetailLabel.leadingAnchor.constraint(equalTo: timeGroup.trailingAnchor, constant: 12),
+            thumbDetailLabel.trailingAnchor.constraint(equalTo: pixel.leadingAnchor, constant: -10),
             thumbDetailLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+
+            pixel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            pixel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            pixel.widthAnchor.constraint(equalToConstant: 20),
+            pixel.heightAnchor.constraint(equalToConstant: 20),
         ])
     }
 
@@ -606,11 +625,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                                y: panel.frame.maxY - frame.height)
         thumbnail.setFrame(frame, display: false)
         updateThumbnail()
+        pixelTomato?.startAnimating()
         thumbnail.orderFrontRegardless()
         panel.orderOut(nil)
     }
 
     func hideThumbnail() {
+        pixelTomato?.stopAnimating()
         thumbnail?.orderOut(nil)
     }
 
@@ -618,16 +639,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         guard let thumbTimeLabel else { return }
         if case let .resting(_, end, _) = restState, !restOverride {
             let restRemaining = max(0, Int(end.timeIntervalSinceNow))
-            thumbTimeLabel.stringValue = formatted(restRemaining)
+            thumbTimeLabel.stringValue = thumbnailTimeText(restRemaining)
             thumbDetailLabel.attributedStringValue = Huazi.styled("🌙 休息", size: CGFloat(Prefs.huaziSize))
             return
         }
-        thumbTimeLabel.stringValue = formatted(remaining)
+        thumbTimeLabel.stringValue = thumbnailTimeText(remaining)
         thumbTimeLabel.alphaValue = running ? 1 : 0.5
         thumbDetailLabel.attributedStringValue = Huazi.styled(effectiveTitle(), size: CGFloat(Prefs.huaziSize))
     }
 
+    func thumbnailTimeText(_ seconds: Int) -> String {
+        guard !Prefs.thumbnailSeconds else { return formatted(seconds) }
+        let minutes = Int((Double(max(0, seconds)) / 60).rounded(.up))
+        return "\(minutes) 分"
+    }
+
+    // MARK: Debug: synthetic double click
+
+    func simulateDoubleClick(on window: NSWindow, at point: NSPoint) {
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        func event(_ type: NSEvent.EventType, clicks: Int) -> NSEvent? {
+            NSEvent.mouseEvent(with: type,
+                               location: point,
+                               modifierFlags: [],
+                               timestamp: timestamp,
+                               windowNumber: window.windowNumber,
+                               context: nil,
+                               eventNumber: 0,
+                               clickCount: clicks,
+                               pressure: 1)
+        }
+        for clicks in [1, 2] {
+            if let down = event(.leftMouseDown, clicks: clicks) { window.sendEvent(down) }
+            if let up = event(.leftMouseUp, clicks: clicks) { window.sendEvent(up) }
+        }
+    }
+
+    func runDoubleClickTest() {
+        guard running else {
+            print("TEST: not running, abort")
+            return
+        }
+        showThumbnail()
+        print("TEST: thumbnail=", thumbnail.isVisible, "panel=", panel.isVisible)
+
+        expandThumbnail()
+        print("TEST: after expand panel=", panel.isVisible, "thumbnail=", thumbnail.isVisible)
+
+        // The tail of the same double-click must not collapse the panel again.
+        collapseOnDoubleClick()
+        print("TEST: immediate collapse ignored -> panel=", panel.isVisible, "thumbnail=", thumbnail.isVisible)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+            self.collapseOnDoubleClick()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                print("TEST: after delayed collapse panel=", self.panel.isVisible, "thumbnail=", self.thumbnail.isVisible)
+            }
+        }
+    }
+
     @objc func collapseOnDoubleClick() {
+        // Ignore the tail of the double-click that just expanded the panel.
+        guard Date().timeIntervalSince(lastExpandTime) > 0.5 else { return }
         if Prefs.thumbnailMode && running {
             showThumbnail()
         } else {
@@ -636,6 +709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     @objc func expandThumbnail() {
+        lastExpandTime = Date()
         hideThumbnail()
         presentPanel(activating: true)
     }
@@ -1044,7 +1118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         }
         panel.contentView = content
 
-        moodLabel = NSTextField(labelWithString: "")
+        moodLabel = PassthroughLabel(labelWithString: "")
         moodLabel.font = .systemFont(ofSize: 12, weight: .regular)
         moodLabel.textColor = .tertiaryLabelColor
         moodLabel.alignment = .right
@@ -1052,7 +1126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
         ringView = RingView()
 
-        timeLabel = NSTextField(labelWithString: "25:00")
+        timeLabel = PassthroughLabel(labelWithString: "25:00")
         timeLabel.font = .monospacedDigitSystemFont(ofSize: 52, weight: .medium)
         timeLabel.textColor = .labelColor
         timeLabel.alignment = .center
@@ -1541,6 +1615,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
 // MARK: - Entry point
 
+setbuf(stdout, nil)
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

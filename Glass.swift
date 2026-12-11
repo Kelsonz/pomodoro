@@ -378,3 +378,61 @@ enum Huazi {
         }
     }
 }
+
+// MARK: - Pixel tomato animation
+
+final class PixelTomatoView: NSView {
+    private var timer: Timer?
+    private var step = 0
+    var color: NSColor = NSColor.labelColor.withAlphaComponent(0.55) { didSet { needsDisplay = true } }
+
+    private let mask: [String] = [
+        "..GG....",
+        ".GGGG...",
+        "RRRRRR..",
+        "RRRRRRR.",
+        "RRRRRRR.",
+        ".RRRRR..",
+        "..RRR...",
+        "........",
+    ]
+
+    override func draw(_ dirtyRect: NSRect) {
+        let grid = 8
+        let cell = min(bounds.width, bounds.height) / CGFloat(grid)
+        let bounce = CGFloat(step) * cell
+        color.setFill()
+        for (row, line) in mask.enumerated() {
+            for (col, char) in line.enumerated() where char != "." {
+                let rect = NSRect(x: CGFloat(col) * cell,
+                                  y: bounds.height - CGFloat(row + 1) * cell + bounce,
+                                  width: cell, height: cell)
+                rect.fill()
+            }
+        }
+    }
+
+    func startAnimating() {
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.step = self.step == 0 ? 1 : 0
+            self.needsDisplay = true
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    func stopAnimating() {
+        timer?.invalidate()
+        timer = nil
+    }
+}
+
+// MARK: - Click-through label
+
+/// Display-only label that lets mouse events fall through to the panel background,
+/// so the double-click gesture works when clicking on the countdown text.
+final class PassthroughLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
