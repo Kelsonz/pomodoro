@@ -51,10 +51,7 @@ struct Prefs {
             "calendarSyncEnabled": true,
             "calendarIdentifier": CalendarTarget.autoIdentifier,
             "eventTitle": "",
-            "huaziWeight": 2,
-            "huaziFill": "0.91,0.30,0.25,1",
-            "huaziStroke": "1,1,1,1",
-            "huaziStrokeWidth": 2.0,
+            "huaziSize": 15,
             "thumbnailMode": true,
         ])
     }
@@ -78,10 +75,7 @@ struct Prefs {
         }
         return "songti"
     }
-    static var huaziWeight: Int { d.integer(forKey: "huaziWeight") }
-    static var huaziFill: String { d.string(forKey: "huaziFill") ?? "0.91,0.30,0.25,1" }
-    static var huaziStroke: String { d.string(forKey: "huaziStroke") ?? "1,1,1,1" }
-    static var huaziStrokeWidth: Double { d.double(forKey: "huaziStrokeWidth") }
+    static var huaziSize: Int { max(11, min(22, d.integer(forKey: "huaziSize"))) }
     static var thumbnailMode: Bool { d.bool(forKey: "thumbnailMode") }
 
     static func color(from text: String) -> NSColor {
@@ -442,7 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     func styledScheduleTitle(_ text: String) -> NSAttributedString {
-        Huazi.styled(text, size: 17)
+        Huazi.styled(text, size: CGFloat(Prefs.huaziSize))
     }
 
     func refreshTitleField(force: Bool = false) {
@@ -554,7 +548,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     // MARK: Collapsed thumbnail
 
     func buildThumbnail() {
-        let size = NSSize(width: 300, height: 78)
+        let size = NSSize(width: 300, height: 60)
         thumbnail = Panel(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.borderless],
                           backing: .buffered,
@@ -568,7 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         thumbnail.hasShadow = true
         thumbnail.isMovableByWindowBackground = true
 
-        let content = GlassBackground(cornerRadius: 20)
+        let content = GlassBackground(cornerRadius: 16)
         content.toolTip = "双击展开面板"
         thumbnail.contentView = content
 
@@ -577,7 +571,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         content.addGestureRecognizer(doubleClick)
 
         thumbTimeLabel = NSTextField(labelWithString: "25:00")
-        thumbTimeLabel.font = .monospacedDigitSystemFont(ofSize: 22, weight: .medium)
+        thumbTimeLabel.font = .monospacedDigitSystemFont(ofSize: 19, weight: .medium)
         thumbTimeLabel.textColor = .labelColor
 
         thumbDetailLabel = NSTextField(labelWithString: "")
@@ -593,16 +587,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         }
 
         NSLayoutConstraint.activate([
-            thumbTimeLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
-            thumbTimeLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor, constant: -3),
+            thumbTimeLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            thumbTimeLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor, constant: -2),
 
             thumbDetailLabel.leadingAnchor.constraint(equalTo: thumbTimeLabel.trailingAnchor, constant: 10),
-            thumbDetailLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            thumbDetailLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
             thumbDetailLabel.centerYAnchor.constraint(equalTo: thumbTimeLabel.centerYAnchor),
 
-            thumbBar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
-            thumbBar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
-            thumbBar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
+            thumbBar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            thumbBar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            thumbBar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8),
             thumbBar.heightAnchor.constraint(equalToConstant: 2),
         ])
     }
@@ -627,16 +621,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         if case let .resting(_, end, total) = restState, !restOverride {
             let restRemaining = max(0, Int(end.timeIntervalSinceNow))
             thumbTimeLabel.stringValue = formatted(restRemaining)
-            thumbDetailLabel.stringValue = "🌙 休息 · \(moodLabel.stringValue)"
+            thumbDetailLabel.stringValue = "🌙 休息"
             thumbBar.progress = total > 0 ? CGFloat(min(1, Double(restRemaining) / total)) : 0
             thumbBar.color = NSColor(srgbRed: 0.36, green: 0.44, blue: 0.78, alpha: 1)
             return
         }
         thumbTimeLabel.stringValue = formatted(remaining)
         thumbTimeLabel.alphaValue = running ? 1 : 0.5
-        thumbDetailLabel.stringValue = "\(moodLabel.stringValue)  \(effectiveTitle())"
+        thumbDetailLabel.stringValue = effectiveTitle()
         thumbBar.progress = totalSeconds > 0 ? CGFloat(remaining) / CGFloat(totalSeconds) : 0
         thumbBar.color = phase.accent
+    }
+
+    @objc func collapseOnDoubleClick() {
+        if Prefs.thumbnailMode && running {
+            showThumbnail()
+        } else {
+            hidePanel()
+        }
     }
 
     @objc func expandThumbnail() {
@@ -1034,6 +1036,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         panel.onSpace = { [weak self] in self?.toggleRun() }
 
         let content = GlassBackground(cornerRadius: 28)
+        let collapseGesture = NSClickGestureRecognizer(target: self, action: #selector(collapseOnDoubleClick))
+        collapseGesture.numberOfClicksRequired = 2
+        content.addGestureRecognizer(collapseGesture)
         content.onHover = { [weak self] inside in
             guard let self else { return }
             self.pointerInside = inside

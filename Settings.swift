@@ -309,11 +309,8 @@ final class SettingsWindow: NSPanel {
     private let calendarStatus = NSTextField(labelWithString: "")
 
     private let fontPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let weightPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let fillWell = NSColorWell()
-    private let strokeWell = NSColorWell()
-    private let strokeSlider = NSSlider()
-    private let strokeValue = NSTextField(labelWithString: "")
+    private let sizeSlider = NSSlider()
+    private let sizeValue = NSTextField(labelWithString: "")
     private let preview = NSTextField(labelWithString: "")
 
     var onLiveChange: (() -> Void)?
@@ -367,7 +364,7 @@ final class SettingsWindow: NSPanel {
         let longUnit = rowLabel("分钟")
         longUnit.frame = NSRect(x: 424, y: height - 122, width: 30, height: 18)
 
-        let huaziTitle = sectionLabel("花字")
+        let huaziTitle = sectionLabel("日程名")
         huaziTitle.frame = NSRect(x: 24, y: height - 166, width: 200, height: 16)
 
         let fontLabel = rowLabel("字体")
@@ -376,41 +373,23 @@ final class SettingsWindow: NSPanel {
         fontPopup.target = self
         fontPopup.action = #selector(huaziChanged)
 
-        let weightLabel = rowLabel("粗细")
-        weightLabel.frame = NSRect(x: 244, y: height - 196, width: 30, height: 18)
-        weightPopup.frame = NSRect(x: 278, y: height - 200, width: 80, height: 24)
-        weightPopup.target = self
-        weightPopup.action = #selector(huaziChanged)
+        let sizeLabel = rowLabel("字号")
+        sizeLabel.frame = NSRect(x: 244, y: height - 196, width: 30, height: 18)
+        sizeSlider.frame = NSRect(x: 278, y: height - 202, width: 150, height: 20)
+        sizeSlider.target = self
+        sizeSlider.action = #selector(huaziChanged)
+        sizeSlider.minValue = 11
+        sizeSlider.maxValue = 22
+        sizeSlider.numberOfTickMarks = 12
+        sizeSlider.allowsTickMarkValuesOnly = true
 
-        let fillLabel = rowLabel("颜色")
-        fillLabel.frame = NSRect(x: 380, y: height - 196, width: 30, height: 18)
-        fillWell.frame = NSRect(x: 414, y: height - 200, width: 44, height: 24)
-        fillWell.target = self
-        fillWell.action = #selector(huaziChanged)
-
-        let strokeLabel = rowLabel("描边")
-        strokeLabel.frame = NSRect(x: 24, y: height - 230, width: 30, height: 18)
-        strokeWell.frame = NSRect(x: 58, y: height - 234, width: 44, height: 24)
-        strokeWell.target = self
-        strokeWell.action = #selector(huaziChanged)
-
-        let strokeWidthLabel = rowLabel("宽度")
-        strokeWidthLabel.frame = NSRect(x: 116, y: height - 230, width: 30, height: 18)
-        strokeSlider.frame = NSRect(x: 150, y: height - 232, width: 150, height: 20)
-        strokeSlider.target = self
-        strokeSlider.action = #selector(huaziChanged)
-        strokeSlider.minValue = 0
-        strokeSlider.maxValue = 8
-        strokeSlider.numberOfTickMarks = 9
-        strokeSlider.allowsTickMarkValuesOnly = true
-
-        strokeValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        strokeValue.textColor = .secondaryLabelColor
-        strokeValue.frame = NSRect(x: 308, y: height - 228, width: 40, height: 16)
+        sizeValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        sizeValue.textColor = .secondaryLabelColor
+        sizeValue.frame = NSRect(x: 436, y: height - 198, width: 30, height: 16)
 
         preview.font = .systemFont(ofSize: 12)
         preview.alignment = .center
-        preview.frame = NSRect(x: 24, y: height - 276, width: 472, height: 38)
+        preview.frame = NSRect(x: 24, y: height - 252, width: 472, height: 36)
 
         let restTitle = sectionLabel("硬性休息")
         restTitle.frame = NSRect(x: 24, y: height - 326, width: 200, height: 16)
@@ -456,8 +435,7 @@ final class SettingsWindow: NSPanel {
 
         let views: [NSView] = [heading, durationTitle, focusLabel, focusField, focusUnit,
                                shortLabel, shortField, shortUnit, longLabel, longField, longUnit,
-                               huaziTitle, fontLabel, fontPopup, weightLabel, weightPopup, fillLabel, fillWell,
-                               strokeLabel, strokeWell, strokeWidthLabel, strokeSlider, strokeValue, preview,
+                               huaziTitle, fontLabel, fontPopup, sizeLabel, sizeSlider, sizeValue, preview,
                                restTitle, windowsLabel, windowsField, weekendCheck,
                                holidaysLabel, holidaysField, hint,
                                calendarTitle, calendarCheck, authButton, calendarStatus,
@@ -508,16 +486,8 @@ final class SettingsWindow: NSPanel {
             fontPopup.selectItem(at: index)
         }
 
-        weightPopup.removeAllItems()
-        for title in ["常规", "粗", "特粗"] {
-            weightPopup.addItem(withTitle: title)
-        }
-        weightPopup.selectItem(at: min(max(0, Prefs.huaziWeight), 2))
-
-        fillWell.color = Prefs.color(from: Prefs.huaziFill)
-        strokeWell.color = Prefs.color(from: Prefs.huaziStroke)
-        strokeSlider.doubleValue = Prefs.huaziStrokeWidth
-        strokeValue.stringValue = String(format: "%.1f", Prefs.huaziStrokeWidth)
+        sizeSlider.doubleValue = Double(Prefs.huaziSize)
+        sizeValue.stringValue = "\(Prefs.huaziSize)"
         updatePreview()
 
         focusField.stringValue = String(Prefs.focusMinutes)
@@ -534,17 +504,14 @@ final class SettingsWindow: NSPanel {
         if let id = fontPopup.selectedItem?.representedObject as? String {
             Prefs.d.set(id, forKey: "huaziFamily")
         }
-        Prefs.d.set(weightPopup.indexOfSelectedItem, forKey: "huaziWeight")
-        Prefs.d.set(Prefs.string(from: fillWell.color), forKey: "huaziFill")
-        Prefs.d.set(Prefs.string(from: strokeWell.color), forKey: "huaziStroke")
-        Prefs.d.set(strokeSlider.doubleValue, forKey: "huaziStrokeWidth")
-        strokeValue.stringValue = String(format: "%.1f", strokeSlider.doubleValue)
+        Prefs.d.set(Int(sizeSlider.doubleValue.rounded()), forKey: "huaziSize")
+        sizeValue.stringValue = "\(Int(sizeSlider.doubleValue.rounded()))"
         updatePreview()
         onLiveChange?()
     }
 
     private func updatePreview() {
-        preview.attributedStringValue = Huazi.styled("（・_・）今天不想说话", size: 15)
+        preview.attributedStringValue = Huazi.styled("（・_・）今天不想说话", size: CGFloat(Prefs.huaziSize))
     }
 
     @objc private func save() {

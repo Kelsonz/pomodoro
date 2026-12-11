@@ -329,41 +329,21 @@ enum Huazi {
     }
 
     static func font(size: CGFloat) -> NSFont {
-        let family = currentFamily()
-        let index = min(max(0, Prefs.huaziWeight), family.faces.count - 1)
-        var order = [family.faces[index]]
-        order.append(contentsOf: family.faces.reversed())
-        for face in order {
+        for face in currentFamily().faces {
             if let font = NSFont(name: face, size: size) {
                 return font
             }
         }
-        return NSFont.systemFont(ofSize: size, weight: .heavy)
+        return NSFont.systemFont(ofSize: size)
     }
 
     static func styled(_ text: String, size: CGFloat) -> NSAttributedString {
         let primary = font(size: size)
-        // The CJK faces rarely carry kaomoji glyphs; those go through the system font.
-        let symbols = NSFont.systemFont(ofSize: size, weight: .medium)
-
-        let fill = Prefs.color(from: Prefs.huaziFill)
-        let strokeColor = Prefs.color(from: Prefs.huaziStroke)
-        let strokeWidth = -CGFloat(max(0, Prefs.huaziStrokeWidth))
-
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-        shadow.shadowBlurRadius = 2.5
-        shadow.shadowOffset = NSSize(width: 0, height: -1.5)
+        // CJK faces rarely carry kaomoji glyphs; route those through the system font.
+        let symbols = NSFont.systemFont(ofSize: size)
 
         func attributes(_ font: NSFont) -> [NSAttributedString.Key: Any] {
-            [
-                .font: font,
-                .foregroundColor: fill,
-                .strokeColor: strokeColor,
-                .strokeWidth: strokeWidth,
-                .shadow: shadow,
-                .kern: 0.6,
-            ]
+            [.font: font, .foregroundColor: NSColor.labelColor]
         }
 
         let result = NSMutableAttributedString()
