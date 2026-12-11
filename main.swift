@@ -409,11 +409,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         return custom.isEmpty ? defaultEventTitle() : custom
     }
 
-    func refreshTitleField() {
+    func styledScheduleTitle(_ text: String) -> NSAttributedString {
+        let primary = NSFont(name: "STSongti-SC-Black", size: 17)
+            ?? NSFont(name: "SongtiSC-Black", size: 17)
+            ?? NSFont.systemFont(ofSize: 17, weight: .heavy)
+        // 宋体只覆盖中文，颜文字符号（・ω￣ 等）交给系统字体
+        let symbols = NSFont.systemFont(ofSize: 17, weight: .medium)
+
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+        shadow.shadowBlurRadius = 2.5
+        shadow.shadowOffset = NSSize(width: 0, height: -1.5)
+
+        func attributes(_ font: NSFont, stroke: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: font,
+                .foregroundColor: Phase.focus.accent,
+                .strokeColor: NSColor.white,
+                .strokeWidth: stroke,
+                .shadow: shadow,
+                .kern: 0.6,
+            ]
+        }
+
+        let result = NSMutableAttributedString()
+        var run = ""
+        var runIsCJK: Bool?
+
+        func flush() {
+            guard !run.isEmpty, let isCJK = runIsCJK else { return }
+            result.append(NSAttributedString(string: run, attributes: attributes(isCJK ? primary : symbols,
+                                                                                  stroke: isCJK ? -2.0 : -4.0)))
+            run = ""
+        }
+
+        for character in text {
+            let isCJK = Self.isCJK(character)
+            if runIsCJK != isCJK {
+                flush()
+                runIsCJK = isCJK
+            }
+            run.append(character)
+        }
+        flush()
+        return result
+    }
+
+    static func isCJK(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        switch scalar.value {
+        case 0x4E00...0x9FFF, 0x3400...0x4DBF, 0xF900...0xFAFF:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func refreshTitleField(force: Bool = false) {
         guard let field = titleField, field.currentEditor() == nil else { return }
         let text = effectiveTitle()
-        if field.stringValue != text {
-            field.stringValue = text
+        if force || field.attributedStringValue.string != text {
+            field.attributedStringValue = styledScheduleTitle(text)
         }
     }
 
@@ -506,7 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         } else {
             Prefs.d.set(text, forKey: "eventTitle")
         }
-        refreshTitleField()
+        refreshTitleField(force: true)
     }
 
     func currentEventTitle(minutes: Int) -> String {
@@ -859,7 +915,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     // MARK: Panel
 
     func buildPanel() {
-        let size = NSSize(width: 300, height: 426)
+        let size = NSSize(width: 300, height: 434)
         panel = Panel(contentRect: NSRect(origin: .zero, size: size),
                       styleMask: [.borderless],
                       backing: .buffered,
@@ -943,13 +999,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         titleField.isBezeled = false
         titleField.drawsBackground = false
         titleField.focusRingType = .none
+        titleField.allowsEditingTextAttributes = true
+        titleField.importsGraphics = false
         titleField.delegate = self
         titleField.lineBreakMode = .byTruncatingTail
         titleField.alignment = .center
-        titleField.stringValue = effectiveTitle()
+        titleField.attributedStringValue = styledScheduleTitle(effectiveTitle())
         titleField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleField.toolTip = "本次日程名称，点击修改"
-        titleField.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        titleField.widthAnchor.constraint(equalToConstant: 260).isActive = true
 
         let scheduleRow = NSStackView(views: [calendarButton, titleField])
         scheduleRow.orientation = .vertical
