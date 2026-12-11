@@ -548,7 +548,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     // MARK: Collapsed thumbnail
 
     func buildThumbnail() {
-        let size = NSSize(width: 300, height: 60)
+        let size = NSSize(width: 300, height: 56)
         thumbnail = Panel(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.borderless],
                           backing: .buffered,
@@ -570,34 +570,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         doubleClick.numberOfClicksRequired = 2
         content.addGestureRecognizer(doubleClick)
 
+        let tomato = NSTextField(labelWithString: "🍅")
+        tomato.font = .systemFont(ofSize: 15)
+
         thumbTimeLabel = NSTextField(labelWithString: "25:00")
-        thumbTimeLabel.font = .monospacedDigitSystemFont(ofSize: 19, weight: .medium)
+        thumbTimeLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .medium)
         thumbTimeLabel.textColor = .labelColor
 
         thumbDetailLabel = NSTextField(labelWithString: "")
-        thumbDetailLabel.font = .systemFont(ofSize: 10.5)
-        thumbDetailLabel.textColor = .tertiaryLabelColor
         thumbDetailLabel.lineBreakMode = .byTruncatingTail
+        thumbDetailLabel.alignment = .left
 
-        thumbBar = ProgressLineView()
-
-        for view in [thumbTimeLabel, thumbDetailLabel, thumbBar] {
+        for view in [tomato, thumbTimeLabel, thumbDetailLabel] {
             view!.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view!)
         }
 
         NSLayoutConstraint.activate([
-            thumbTimeLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            thumbTimeLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor, constant: -2),
+            tomato.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            tomato.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+
+            thumbTimeLabel.leadingAnchor.constraint(equalTo: tomato.trailingAnchor, constant: 6),
+            thumbTimeLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
 
             thumbDetailLabel.leadingAnchor.constraint(equalTo: thumbTimeLabel.trailingAnchor, constant: 10),
             thumbDetailLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            thumbDetailLabel.centerYAnchor.constraint(equalTo: thumbTimeLabel.centerYAnchor),
-
-            thumbBar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            thumbBar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            thumbBar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8),
-            thumbBar.heightAnchor.constraint(equalToConstant: 2),
+            thumbDetailLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
         ])
     }
 
@@ -617,20 +615,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     func updateThumbnail() {
-        guard let thumbTimeLabel, let thumbBar else { return }
-        if case let .resting(_, end, total) = restState, !restOverride {
+        guard let thumbTimeLabel else { return }
+        if case let .resting(_, end, _) = restState, !restOverride {
             let restRemaining = max(0, Int(end.timeIntervalSinceNow))
             thumbTimeLabel.stringValue = formatted(restRemaining)
-            thumbDetailLabel.stringValue = "🌙 休息"
-            thumbBar.progress = total > 0 ? CGFloat(min(1, Double(restRemaining) / total)) : 0
-            thumbBar.color = NSColor(srgbRed: 0.36, green: 0.44, blue: 0.78, alpha: 1)
+            thumbDetailLabel.attributedStringValue = Huazi.styled("🌙 休息", size: CGFloat(Prefs.huaziSize))
             return
         }
         thumbTimeLabel.stringValue = formatted(remaining)
         thumbTimeLabel.alphaValue = running ? 1 : 0.5
-        thumbDetailLabel.stringValue = effectiveTitle()
-        thumbBar.progress = totalSeconds > 0 ? CGFloat(remaining) / CGFloat(totalSeconds) : 0
-        thumbBar.color = phase.accent
+        thumbDetailLabel.attributedStringValue = Huazi.styled(effectiveTitle(), size: CGFloat(Prefs.huaziSize))
     }
 
     @objc func collapseOnDoubleClick() {
