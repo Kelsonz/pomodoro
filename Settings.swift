@@ -308,7 +308,17 @@ final class SettingsWindow: NSPanel {
     private let calendarCheck = NSButton(checkboxWithTitle: "完成的番茄钟写入日历", target: nil, action: nil)
     private let calendarStatus = NSTextField(labelWithString: "")
 
-    private static let size = NSSize(width: 520, height: 452)
+    private let fontPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let weightPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let fillWell = NSColorWell()
+    private let strokeWell = NSColorWell()
+    private let strokeSlider = NSSlider()
+    private let strokeValue = NSTextField(labelWithString: "")
+    private let preview = NSTextField(labelWithString: "")
+
+    var onLiveChange: (() -> Void)?
+
+    private static let size = NSSize(width: 520, height: 640)
 
     init() {
         super.init(contentRect: NSRect(origin: .zero, size: SettingsWindow.size),
@@ -357,38 +367,83 @@ final class SettingsWindow: NSPanel {
         let longUnit = rowLabel("分钟")
         longUnit.frame = NSRect(x: 424, y: height - 122, width: 30, height: 18)
 
+        let huaziTitle = sectionLabel("花字")
+        huaziTitle.frame = NSRect(x: 24, y: height - 166, width: 200, height: 16)
+
+        let fontLabel = rowLabel("字体")
+        fontLabel.frame = NSRect(x: 24, y: height - 196, width: 30, height: 18)
+        fontPopup.frame = NSRect(x: 58, y: height - 200, width: 170, height: 24)
+        fontPopup.target = self
+        fontPopup.action = #selector(huaziChanged)
+
+        let weightLabel = rowLabel("粗细")
+        weightLabel.frame = NSRect(x: 244, y: height - 196, width: 30, height: 18)
+        weightPopup.frame = NSRect(x: 278, y: height - 200, width: 80, height: 24)
+        weightPopup.target = self
+        weightPopup.action = #selector(huaziChanged)
+
+        let fillLabel = rowLabel("颜色")
+        fillLabel.frame = NSRect(x: 380, y: height - 196, width: 30, height: 18)
+        fillWell.frame = NSRect(x: 414, y: height - 200, width: 44, height: 24)
+        fillWell.target = self
+        fillWell.action = #selector(huaziChanged)
+
+        let strokeLabel = rowLabel("描边")
+        strokeLabel.frame = NSRect(x: 24, y: height - 230, width: 30, height: 18)
+        strokeWell.frame = NSRect(x: 58, y: height - 234, width: 44, height: 24)
+        strokeWell.target = self
+        strokeWell.action = #selector(huaziChanged)
+
+        let strokeWidthLabel = rowLabel("宽度")
+        strokeWidthLabel.frame = NSRect(x: 116, y: height - 230, width: 30, height: 18)
+        strokeSlider.frame = NSRect(x: 150, y: height - 232, width: 150, height: 20)
+        strokeSlider.target = self
+        strokeSlider.action = #selector(huaziChanged)
+        strokeSlider.minValue = 0
+        strokeSlider.maxValue = 8
+        strokeSlider.numberOfTickMarks = 9
+        strokeSlider.allowsTickMarkValuesOnly = true
+
+        strokeValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        strokeValue.textColor = .secondaryLabelColor
+        strokeValue.frame = NSRect(x: 308, y: height - 228, width: 40, height: 16)
+
+        preview.font = .systemFont(ofSize: 12)
+        preview.alignment = .center
+        preview.frame = NSRect(x: 24, y: height - 276, width: 472, height: 38)
+
         let restTitle = sectionLabel("硬性休息")
-        restTitle.frame = NSRect(x: 24, y: height - 196, width: 200, height: 16)
+        restTitle.frame = NSRect(x: 24, y: height - 326, width: 200, height: 16)
 
         let windowsLabel = rowLabel("休息时段")
-        windowsLabel.frame = NSRect(x: 24, y: height - 224, width: 70, height: 18)
-        windowsField.frame = NSRect(x: 100, y: height - 227, width: 396, height: 22)
+        windowsLabel.frame = NSRect(x: 24, y: height - 354, width: 70, height: 18)
+        windowsField.frame = NSRect(x: 100, y: height - 357, width: 396, height: 22)
         windowsField.placeholderString = "12:00-13:30, 22:30-07:00"
 
-        weekendCheck.frame = NSRect(x: 24, y: height - 254, width: 180, height: 20)
+        weekendCheck.frame = NSRect(x: 24, y: height - 384, width: 180, height: 20)
 
         let holidaysLabel = rowLabel("节假日")
-        holidaysLabel.frame = NSRect(x: 24, y: height - 286, width: 70, height: 18)
-        holidaysField.frame = NSRect(x: 100, y: height - 289, width: 396, height: 22)
+        holidaysLabel.frame = NSRect(x: 24, y: height - 416, width: 70, height: 18)
+        holidaysField.frame = NSRect(x: 100, y: height - 419, width: 396, height: 22)
         holidaysField.placeholderString = "2026-01-01, 2026-02-17"
 
         let hint = NSTextField(labelWithString: "时段格式 HH:mm-HH:mm；节假日格式 yyyy-MM-dd，多项用逗号分隔")
         hint.font = .systemFont(ofSize: 10.5)
         hint.textColor = .tertiaryLabelColor
-        hint.frame = NSRect(x: 100, y: height - 310, width: 396, height: 14)
+        hint.frame = NSRect(x: 100, y: height - 440, width: 396, height: 14)
 
         let calendarTitle = sectionLabel("日历")
-        calendarTitle.frame = NSRect(x: 24, y: height - 346, width: 200, height: 16)
+        calendarTitle.frame = NSRect(x: 24, y: height - 476, width: 200, height: 16)
 
-        calendarCheck.frame = NSRect(x: 24, y: height - 374, width: 260, height: 20)
+        calendarCheck.frame = NSRect(x: 24, y: height - 504, width: 260, height: 20)
 
         let authButton = makeGlassButton(title: "请求权限", target: self, action: #selector(requestCalendar))
         authButton.controlSize = .regular
-        authButton.frame = NSRect(x: 24, y: height - 406, width: 92, height: 24)
+        authButton.frame = NSRect(x: 24, y: height - 536, width: 92, height: 24)
 
         calendarStatus.font = .systemFont(ofSize: 11)
         calendarStatus.textColor = .secondaryLabelColor
-        calendarStatus.frame = NSRect(x: 128, y: height - 402, width: 360, height: 16)
+        calendarStatus.frame = NSRect(x: 128, y: height - 532, width: 360, height: 16)
 
         let cancel = makeGlassButton(title: "取消", target: self, action: #selector(cancel))
         cancel.controlSize = .regular
@@ -401,6 +456,8 @@ final class SettingsWindow: NSPanel {
 
         let views: [NSView] = [heading, durationTitle, focusLabel, focusField, focusUnit,
                                shortLabel, shortField, shortUnit, longLabel, longField, longUnit,
+                               huaziTitle, fontLabel, fontPopup, weightLabel, weightPopup, fillLabel, fillWell,
+                               strokeLabel, strokeWell, strokeWidthLabel, strokeSlider, strokeValue, preview,
                                restTitle, windowsLabel, windowsField, weekendCheck,
                                holidaysLabel, holidaysField, hint,
                                calendarTitle, calendarCheck, authButton, calendarStatus,
@@ -442,6 +499,27 @@ final class SettingsWindow: NSPanel {
     }
 
     func loadValues() {
+        fontPopup.removeAllItems()
+        for family in Huazi.families() {
+            fontPopup.addItem(withTitle: family.title)
+            fontPopup.lastItem?.representedObject = family.id
+        }
+        if let index = fontPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == Prefs.huaziFamily }) {
+            fontPopup.selectItem(at: index)
+        }
+
+        weightPopup.removeAllItems()
+        for title in ["常规", "粗", "特粗"] {
+            weightPopup.addItem(withTitle: title)
+        }
+        weightPopup.selectItem(at: min(max(0, Prefs.huaziWeight), 2))
+
+        fillWell.color = Prefs.color(from: Prefs.huaziFill)
+        strokeWell.color = Prefs.color(from: Prefs.huaziStroke)
+        strokeSlider.doubleValue = Prefs.huaziStrokeWidth
+        strokeValue.stringValue = String(format: "%.1f", Prefs.huaziStrokeWidth)
+        updatePreview()
+
         focusField.stringValue = String(Prefs.focusMinutes)
         shortField.stringValue = String(Prefs.shortMinutes)
         longField.stringValue = String(Prefs.longMinutes)
@@ -450,6 +528,23 @@ final class SettingsWindow: NSPanel {
         weekendCheck.state = Prefs.restOnWeekends ? .on : .off
         calendarCheck.state = Prefs.calendarSyncEnabled ? .on : .off
         calendarStatus.stringValue = "\(CalendarSync.shared.statusText) · \(CalendarSync.shared.targetDescription)"
+    }
+
+    @objc private func huaziChanged() {
+        if let id = fontPopup.selectedItem?.representedObject as? String {
+            Prefs.d.set(id, forKey: "huaziFamily")
+        }
+        Prefs.d.set(weightPopup.indexOfSelectedItem, forKey: "huaziWeight")
+        Prefs.d.set(Prefs.string(from: fillWell.color), forKey: "huaziFill")
+        Prefs.d.set(Prefs.string(from: strokeWell.color), forKey: "huaziStroke")
+        Prefs.d.set(strokeSlider.doubleValue, forKey: "huaziStrokeWidth")
+        strokeValue.stringValue = String(format: "%.1f", strokeSlider.doubleValue)
+        updatePreview()
+        onLiveChange?()
+    }
+
+    private func updatePreview() {
+        preview.attributedStringValue = Huazi.styled("（・_・）今天不想说话", size: 15)
     }
 
     @objc private func save() {

@@ -51,6 +51,11 @@ struct Prefs {
             "calendarSyncEnabled": true,
             "calendarIdentifier": CalendarTarget.autoIdentifier,
             "eventTitle": "",
+            "huaziWeight": 2,
+            "huaziFill": "0.91,0.30,0.25,1",
+            "huaziStroke": "1,1,1,1",
+            "huaziStrokeWidth": 2.0,
+            "thumbnailMode": true,
         ])
     }
 
@@ -66,6 +71,29 @@ struct Prefs {
     static var calendarSyncEnabled: Bool { d.bool(forKey: "calendarSyncEnabled") }
     static var calendarIdentifier: String { d.string(forKey: "calendarIdentifier") ?? CalendarTarget.autoIdentifier }
     static var eventTitle: String { d.string(forKey: "eventTitle") ?? "" }
+    static var huaziFamily: String {
+        if let stored = d.string(forKey: "huaziFamily") { return stored }
+        if let family = NSFontManager.shared.availableFontFamilies.first(where: { Huazi.isZikutang($0) }) {
+            return "zikutang:" + family
+        }
+        return "songti"
+    }
+    static var huaziWeight: Int { d.integer(forKey: "huaziWeight") }
+    static var huaziFill: String { d.string(forKey: "huaziFill") ?? "0.91,0.30,0.25,1" }
+    static var huaziStroke: String { d.string(forKey: "huaziStroke") ?? "1,1,1,1" }
+    static var huaziStrokeWidth: Double { d.double(forKey: "huaziStrokeWidth") }
+    static var thumbnailMode: Bool { d.bool(forKey: "thumbnailMode") }
+
+    static func color(from text: String) -> NSColor {
+        let parts = text.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard parts.count == 4 else { return .white }
+        return NSColor(srgbRed: parts[0], green: parts[1], blue: parts[2], alpha: parts[3])
+    }
+
+    static func string(from color: NSColor) -> String {
+        guard let c = color.usingColorSpace(.sRGB) else { return "1,1,1,1" }
+        return String(format: "%.3f,%.3f,%.3f,%.3f", c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent)
+    }
 
     static var restWindows: [RestWindow] { parseRestWindows(restWindowsText) }
     static var holidays: Set<String> {
@@ -215,7 +243,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     var panel: Panel!
     var ringView: RingView!
     var timeLabel: NSTextField!
-    var phaseLabel: NSTextField!
     var todayBar: TodayBarView!
     var tomatoSolid: NSTextField!
     var tomatoGhost: NSTextField!
@@ -242,6 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     var skipButton: NSButton!
     var calendarButton: NSButton!
     var titleField: NSTextField!
+    var thumbnail: Panel!
+    var thumbTimeLabel: NSTextField!
+    var thumbDetailLabel: NSTextField!
+    var thumbBar: ProgressLineView!
     var sessionScheduleTitle = ""
 
     // MARK: Lifecycle
@@ -253,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         installMainMenu()
         buildStatusItem()
         buildPanel()
+        buildThumbnail()
         requestNotificationPermission()
         startTicker()
 
@@ -410,59 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     func styledScheduleTitle(_ text: String) -> NSAttributedString {
-        let primary = NSFont(name: "STSongti-SC-Black", size: 17)
-            ?? NSFont(name: "SongtiSC-Black", size: 17)
-            ?? NSFont.systemFont(ofSize: 17, weight: .heavy)
-        // 宋体只覆盖中文，颜文字符号（・ω￣ 等）交给系统字体
-        let symbols = NSFont.systemFont(ofSize: 17, weight: .medium)
-
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-        shadow.shadowBlurRadius = 2.5
-        shadow.shadowOffset = NSSize(width: 0, height: -1.5)
-
-        func attributes(_ font: NSFont, stroke: CGFloat) -> [NSAttributedString.Key: Any] {
-            [
-                .font: font,
-                .foregroundColor: Phase.focus.accent,
-                .strokeColor: NSColor.white,
-                .strokeWidth: stroke,
-                .shadow: shadow,
-                .kern: 0.6,
-            ]
-        }
-
-        let result = NSMutableAttributedString()
-        var run = ""
-        var runIsCJK: Bool?
-
-        func flush() {
-            guard !run.isEmpty, let isCJK = runIsCJK else { return }
-            result.append(NSAttributedString(string: run, attributes: attributes(isCJK ? primary : symbols,
-                                                                                  stroke: isCJK ? -2.0 : -4.0)))
-            run = ""
-        }
-
-        for character in text {
-            let isCJK = Self.isCJK(character)
-            if runIsCJK != isCJK {
-                flush()
-                runIsCJK = isCJK
-            }
-            run.append(character)
-        }
-        flush()
-        return result
-    }
-
-    static func isCJK(_ character: Character) -> Bool {
-        guard let scalar = character.unicodeScalars.first else { return false }
-        switch scalar.value {
-        case 0x4E00...0x9FFF, 0x3400...0x4DBF, 0xF900...0xFAFF:
-            return true
-        default:
-            return false
-        }
+        Huazi.styled(text, size: 17)
     }
 
     func refreshTitleField(force: Bool = false) {
@@ -569,6 +549,118 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         let custom = Prefs.eventTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !custom.isEmpty { return custom }
         return sessionScheduleTitle.isEmpty ? "专注 \(minutes) 分钟" : sessionScheduleTitle
+    }
+
+    // MARK: Collapsed thumbnail
+
+    func buildThumbnail() {
+        let size = NSSize(width: 300, height: 78)
+        thumbnail = Panel(contentRect: NSRect(origin: .zero, size: size),
+                          styleMask: [.borderless],
+                          backing: .buffered,
+                          defer: false)
+        thumbnail.isFloatingPanel = true
+        thumbnail.level = .floating
+        thumbnail.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        thumbnail.isOpaque = false
+        thumbnail.hidesOnDeactivate = false
+        thumbnail.backgroundColor = .clear
+        thumbnail.hasShadow = true
+        thumbnail.isMovableByWindowBackground = true
+
+        let content = GlassBackground(cornerRadius: 20)
+        content.toolTip = "双击展开面板"
+        thumbnail.contentView = content
+
+        let doubleClick = NSClickGestureRecognizer(target: self, action: #selector(expandThumbnail))
+        doubleClick.numberOfClicksRequired = 2
+        content.addGestureRecognizer(doubleClick)
+
+        thumbTimeLabel = NSTextField(labelWithString: "25:00")
+        thumbTimeLabel.font = .monospacedDigitSystemFont(ofSize: 22, weight: .medium)
+        thumbTimeLabel.textColor = .labelColor
+
+        thumbDetailLabel = NSTextField(labelWithString: "")
+        thumbDetailLabel.font = .systemFont(ofSize: 10.5)
+        thumbDetailLabel.textColor = .tertiaryLabelColor
+        thumbDetailLabel.lineBreakMode = .byTruncatingTail
+
+        thumbBar = ProgressLineView()
+
+        for view in [thumbTimeLabel, thumbDetailLabel, thumbBar] {
+            view!.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view!)
+        }
+
+        NSLayoutConstraint.activate([
+            thumbTimeLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
+            thumbTimeLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor, constant: -3),
+
+            thumbDetailLabel.leadingAnchor.constraint(equalTo: thumbTimeLabel.trailingAnchor, constant: 10),
+            thumbDetailLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            thumbDetailLabel.centerYAnchor.constraint(equalTo: thumbTimeLabel.centerYAnchor),
+
+            thumbBar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
+            thumbBar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
+            thumbBar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
+            thumbBar.heightAnchor.constraint(equalToConstant: 2),
+        ])
+    }
+
+    func showThumbnail() {
+        guard let thumbnail else { return }
+        var frame = thumbnail.frame
+        frame.origin = NSPoint(x: panel.frame.minX,
+                               y: panel.frame.maxY - frame.height)
+        thumbnail.setFrame(frame, display: false)
+        updateThumbnail()
+        thumbnail.orderFrontRegardless()
+        panel.orderOut(nil)
+    }
+
+    func hideThumbnail() {
+        thumbnail?.orderOut(nil)
+    }
+
+    func updateThumbnail() {
+        guard let thumbTimeLabel, let thumbBar else { return }
+        if case let .resting(_, end, total) = restState, !restOverride {
+            let restRemaining = max(0, Int(end.timeIntervalSinceNow))
+            thumbTimeLabel.stringValue = formatted(restRemaining)
+            thumbDetailLabel.stringValue = "🌙 休息 · \(moodLabel.stringValue)"
+            thumbBar.progress = total > 0 ? CGFloat(min(1, Double(restRemaining) / total)) : 0
+            thumbBar.color = NSColor(srgbRed: 0.36, green: 0.44, blue: 0.78, alpha: 1)
+            return
+        }
+        thumbTimeLabel.stringValue = formatted(remaining)
+        thumbTimeLabel.alphaValue = running ? 1 : 0.5
+        thumbDetailLabel.stringValue = "\(moodLabel.stringValue)  \(effectiveTitle())"
+        thumbBar.progress = totalSeconds > 0 ? CGFloat(remaining) / CGFloat(totalSeconds) : 0
+        thumbBar.color = phase.accent
+    }
+
+    @objc func expandThumbnail() {
+        hideThumbnail()
+        presentPanel(activating: true)
+    }
+
+    func collapsePanel() {
+        autoHideTimer?.invalidate()
+        autoHideTimer = nil
+        pointerInside = false
+        if Prefs.thumbnailMode && running {
+            showThumbnail()
+        } else {
+            panel.orderOut(nil)
+        }
+    }
+
+    @objc func toggleThumbnailMode() {
+        Prefs.d.set(!Prefs.thumbnailMode, forKey: "thumbnailMode")
+        if !Prefs.thumbnailMode {
+            hideThumbnail()
+            presentPanel(activating: true)
+        }
     }
 
     // MARK: Session persistence & rest schedule
@@ -693,6 +785,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         if settingsWindow == nil {
             let window = SettingsWindow()
             window.onSave = { [weak self] in self?.applySettings() }
+            window.onLiveChange = { [weak self] in self?.refresh() }
             settingsWindow = window
         }
         guard let window = settingsWindow else { return }
@@ -778,6 +871,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             showContextMenu()
             return
         }
+        if thumbnail?.isVisible == true {
+            expandThumbnail()
+            return
+        }
         if panel.isVisible {
             hidePanel()
         } else {
@@ -826,6 +923,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         let settings = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+
+        let thumbnailItem = NSMenuItem(title: "开始后显示缩略图", action: #selector(toggleThumbnailMode), keyEquivalent: "")
+        thumbnailItem.target = self
+        thumbnailItem.state = Prefs.thumbnailMode ? .on : .off
+        menu.addItem(thumbnailItem)
 
         if case let .resting(label, _, _) = restState, !restOverride {
             let ignore = NSMenuItem(title: "忽略本次\(label)，开始专注", action: #selector(ignoreRest), keyEquivalent: "")
@@ -943,11 +1045,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         }
         panel.contentView = content
 
-        phaseLabel = NSTextField(labelWithString: "🍅 专注")
-        phaseLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        phaseLabel.textColor = .secondaryLabelColor
-        phaseLabel.lineBreakMode = .byTruncatingTail
-
         moodLabel = NSTextField(labelWithString: "")
         moodLabel.font = .systemFont(ofSize: 12, weight: .regular)
         moodLabel.textColor = .tertiaryLabelColor
@@ -981,15 +1078,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
         calendarButton = FirstMouseButton(title: "工作日", target: self, action: #selector(showCalendarMenu))
         calendarButton.isBordered = false
-        calendarButton.font = .systemFont(ofSize: 10.5, weight: .regular)
-        calendarButton.contentTintColor = .tertiaryLabelColor
+        calendarButton.font = .systemFont(ofSize: 13, weight: .semibold)
         calendarButton.setButtonType(.momentaryChange)
-        calendarButton.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: "写入的日历")
-        calendarButton.imagePosition = .imageLeading
-        calendarButton.imageScaling = .scaleProportionallyDown
         calendarButton.setContentHuggingPriority(.required, for: .horizontal)
         calendarButton.lineBreakMode = .byTruncatingTail
-        calendarButton.widthAnchor.constraint(lessThanOrEqualToConstant: 120).isActive = true
+        calendarButton.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
         calendarButton.toolTip = "选择写入的日历"
 
         titleField = NSTextField()
@@ -1009,7 +1102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         titleField.toolTip = "本次日程名称，点击修改"
         titleField.widthAnchor.constraint(equalToConstant: 260).isActive = true
 
-        let scheduleRow = NSStackView(views: [calendarButton, titleField])
+        let scheduleRow = NSStackView(views: [titleField])
         scheduleRow.orientation = .vertical
         scheduleRow.spacing = 2
         scheduleRow.alignment = .centerX
@@ -1038,16 +1131,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         statsButton.font = .systemFont(ofSize: 11, weight: .medium)
         statsButton.contentTintColor = .secondaryLabelColor
 
-        for view in [phaseLabel, moodLabel, ringView, timeLabel, todayBar, tomatoRow, scheduleRow, buttons, caption, statsButton] {
+        for view in [calendarButton, moodLabel, ringView, timeLabel, todayBar, tomatoRow, scheduleRow, buttons, caption, statsButton] {
             view!.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view!)
         }
 
         NSLayoutConstraint.activate([
-            phaseLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-            phaseLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            calendarButton.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+            calendarButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
 
-            moodLabel.centerYAnchor.constraint(equalTo: phaseLabel.centerYAnchor),
+            moodLabel.centerYAnchor.constraint(equalTo: calendarButton.centerYAnchor),
             moodLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             moodLabel.widthAnchor.constraint(equalToConstant: 110),
 
@@ -1068,7 +1161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             tomatoRow.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             tomatoRow.heightAnchor.constraint(equalToConstant: 20),
 
-            scheduleRow.topAnchor.constraint(equalTo: phaseLabel.bottomAnchor, constant: 8),
+            scheduleRow.topAnchor.constraint(equalTo: calendarButton.bottomAnchor, constant: 8),
             scheduleRow.centerXAnchor.constraint(equalTo: content.centerXAnchor),
 
             buttons.topAnchor.constraint(equalTo: tomatoRow.bottomAnchor, constant: 18),
@@ -1113,6 +1206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     func presentPanel(activating: Bool) {
+        hideThumbnail()
         updateMood()
         if activating {
             NSApp.activate(ignoringOtherApps: true)
@@ -1139,7 +1233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     func scheduleAutoHide(after seconds: TimeInterval) {
         autoHideTimer?.invalidate()
         let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
-            self?.hidePanel()
+            self?.collapsePanel()
         }
         RunLoop.main.add(timer, forMode: .common)
         autoHideTimer = timer
@@ -1261,7 +1355,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
         timeLabel.stringValue = formatted(remaining)
         timeLabel.alphaValue = running ? 1 : 0.5
-        phaseLabel.stringValue = "\(phase.emoji) \(phase.title)"
         ringView.progress = totalSeconds > 0 ? CGFloat(remaining) / CGFloat(totalSeconds) : 0
         ringView.color = phase.accent
         ringView.dimmed = !running
@@ -1270,6 +1363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
         updateTodayRow()
         refreshTitleField()
+        updateThumbnail()
         refreshStatusTitle()
     }
 
@@ -1277,7 +1371,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         let restRemaining = max(0, Int(end.timeIntervalSinceNow))
         timeLabel.stringValue = formatted(restRemaining)
         timeLabel.alphaValue = 0.8
-        phaseLabel.stringValue = "🌙 \(label)"
         if !restMoods.contains(moodLabel.stringValue) {
             moodLabel.stringValue = restMoods.randomElement() ?? "(－_－) zzZ"
         }
@@ -1293,6 +1386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
         updateTodayRow()
         refreshTitleField()
+        updateThumbnail()
         refreshStatusTitle()
     }
 

@@ -273,3 +273,128 @@ final class TodayMenuView: NSView {
         (subtitleText as NSString).draw(at: NSPoint(x: 38, y: 5), withAttributes: subtitleAttributes)
     }
 }
+
+// MARK: - Thin progress line
+
+final class ProgressLineView: NSView {
+    var progress: CGFloat = 0 { didSet { needsDisplay = true } }
+    var color: NSColor = Phase.focus.accent { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let radius = bounds.height / 2
+        NSColor.labelColor.withAlphaComponent(0.14).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+
+        let width = bounds.width * min(1, max(0, progress))
+        guard width > 0.5 else { return }
+        color.setFill()
+        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: max(width, bounds.height), height: bounds.height),
+                     xRadius: radius, yRadius: radius).fill()
+    }
+}
+
+// MARK: - Variety caption style
+
+enum Huazi {
+    struct Family {
+        let id: String
+        let title: String
+        let faces: [String]
+    }
+
+    static func families() -> [Family] {
+        var list = [
+            Family(id: "songti", title: "宋体-简", faces: ["STSongti-SC-Regular", "STSongti-SC-Bold", "STSongti-SC-Black"]),
+            Family(id: "kaiti", title: "楷体-简", faces: ["STKaitiSC-Regular", "STKaitiSC-Bold"]),
+            Family(id: "yuanti", title: "圆体-简", faces: ["STYuanti-SC-Light", "STYuanti-SC-Regular", "STYuanti-SC-Bold"]),
+        ]
+        for family in NSFontManager.shared.availableFontFamilies where isZikutang(family) {
+            let members = NSFontManager.shared.availableMembers(ofFontFamily: family) ?? []
+            let faces = members.compactMap { $0.first as? String }
+            if !faces.isEmpty {
+                list.append(Family(id: "zikutang:" + family, title: "字酷堂楷书", faces: faces))
+            }
+        }
+        return list
+    }
+
+    static func isZikutang(_ family: String) -> Bool {
+        family.contains("字酷堂") || family.lowercased().contains("zikutang")
+    }
+
+    static func currentFamily() -> Family {
+        let all = families()
+        return all.first { $0.id == Prefs.huaziFamily } ?? all[0]
+    }
+
+    static func font(size: CGFloat) -> NSFont {
+        let family = currentFamily()
+        let index = min(max(0, Prefs.huaziWeight), family.faces.count - 1)
+        var order = [family.faces[index]]
+        order.append(contentsOf: family.faces.reversed())
+        for face in order {
+            if let font = NSFont(name: face, size: size) {
+                return font
+            }
+        }
+        return NSFont.systemFont(ofSize: size, weight: .heavy)
+    }
+
+    static func styled(_ text: String, size: CGFloat) -> NSAttributedString {
+        let primary = font(size: size)
+        // The CJK faces rarely carry kaomoji glyphs; those go through the system font.
+        let symbols = NSFont.systemFont(ofSize: size, weight: .medium)
+
+        let fill = Prefs.color(from: Prefs.huaziFill)
+        let strokeColor = Prefs.color(from: Prefs.huaziStroke)
+        let strokeWidth = -CGFloat(max(0, Prefs.huaziStrokeWidth))
+
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+        shadow.shadowBlurRadius = 2.5
+        shadow.shadowOffset = NSSize(width: 0, height: -1.5)
+
+        func attributes(_ font: NSFont) -> [NSAttributedString.Key: Any] {
+            [
+                .font: font,
+                .foregroundColor: fill,
+                .strokeColor: strokeColor,
+                .strokeWidth: strokeWidth,
+                .shadow: shadow,
+                .kern: 0.6,
+            ]
+        }
+
+        let result = NSMutableAttributedString()
+        var run = ""
+        var runIsCJK: Bool?
+
+        func flush() {
+            guard !run.isEmpty, let isCJK = runIsCJK else { return }
+            result.append(NSAttributedString(string: run, attributes: attributes(isCJK ? primary : symbols)))
+            run = ""
+        }
+
+        for character in text {
+            let isCJK = Self.isCJK(character)
+            if runIsCJK != isCJK {
+                flush()
+                runIsCJK = isCJK
+            }
+            run.append(character)
+        }
+        flush()
+        return result
+    }
+
+    static func isCJK(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        switch scalar.value {
+        case 0x4E00...0x9FFF, 0x3400...0x4DBF, 0xF900...0xFAFF:
+            return true
+        default:
+            return false
+        }
+    }
+}
