@@ -59,6 +59,8 @@ struct Prefs {
             "quoteAuthor": "",
             "quoteDate": "",
             "quoteSize": 12,
+            "thumbFocusStyle": "countdown",
+            "thumbRestStyle": "clock",
             "quoteFamily": "",
         ])
     }
@@ -91,6 +93,8 @@ struct Prefs {
     static var quoteDate: String { d.string(forKey: "quoteDate") ?? "" }
     static var quoteSize: Int { max(8, min(18, d.integer(forKey: "quoteSize"))) }
     static var quoteFamily: String { d.string(forKey: "quoteFamily") ?? "" }
+    static var thumbFocusStyle: String { d.string(forKey: "thumbFocusStyle") ?? "countdown" }
+    static var thumbRestStyle: String { d.string(forKey: "thumbRestStyle") ?? "clock" }
 
     static func color(from text: String) -> NSColor {
         let parts = text.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -282,6 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     var thumbDetailLabel: NSTextField!
     var thumbTomatoLabel: NSTextField!
     var thumbPixel: PixelTomatoView!
+    var thumbRing: MiniRingView!
     var thumbQuoteLabel: MultilineTextView!
     var thumbQuoteAuthorLabel: NSTextField!
     var dailyQuoteText = ""
@@ -636,7 +641,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         thumbPixel.color = NSColor.labelColor.withAlphaComponent(0.5)
         pixelTomato = thumbPixel
 
-        let views: [NSView] = [thumbTomatoLabel, thumbTimeLabel, thumbDetailLabel, thumbQuoteLabel, thumbQuoteAuthorLabel, thumbPixel]
+        thumbRing = MiniRingView()
+        thumbRing.isHidden = true
+
+        let views: [NSView] = [thumbTomatoLabel, thumbTimeLabel, thumbDetailLabel, thumbQuoteLabel, thumbQuoteAuthorLabel, thumbPixel, thumbRing]
         for view in views {
             view.translatesAutoresizingMaskIntoConstraints = true
             content.addSubview(view)
@@ -669,9 +677,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         let pixelX = width - 12 - pixelSize
         thumbPixel.frame = NSRect(x: pixelX, y: rowY + (rowHeight - pixelSize) / 2, width: pixelSize, height: pixelSize)
 
-        let nameX = thumbTimeLabel.frame.maxX + 8
+        var nameX = thumbTimeLabel.frame.maxX + 8
+        if let ring = thumbRing, !ring.isHidden {
+            let ringSize: CGFloat = 22
+            ring.frame = NSRect(x: nameX, y: rowY + (rowHeight - ringSize) / 2, width: ringSize, height: ringSize)
+            nameX = ring.frame.maxX + 8
+        }
         let nameWidth = max(20, pixelX - 8 - nameX)
-        thumbDetailLabel.frame = NSRect(x: nameX, y: rowY + 1, width: nameWidth, height: rowHeight)
+        thumbDetailLabel.frame = NSRect(x: nameX, y: rowY, width: nameWidth, height: rowHeight)
 
         let quoteWidth = width - 28
         let boundHeight = thumbQuoteLabel.measuredHeight(width: quoteWidth)
@@ -717,22 +730,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
     func updateThumbnail() {
         guard let thumbTimeLabel else { return }
-        if case let .resting(_, end, _) = restState, !restOverride {
-            let restRemaining = max(0, Int(end.timeIntervalSinceNow))
-            thumbTimeLabel.stringValue = thumbnailTimeText(restRemaining)
-            thumbDetailLabel.attributedStringValue = thumbnailTitle("🌙 休息")
-            thumbDetailLabel.alignment = .left
-            thumbQuoteLabel.text = quoteLineText()
-        thumbQuoteLabel.font = quoteFont()
-        thumbQuoteAuthorLabel.font = quoteAuthorFont()
-        thumbQuoteAuthorLabel.stringValue = quoteAuthorText()
-        layoutThumbnail()
-            return
+
+        var restActive = false
+        var restRemaining = 0
+        var restTotal = 0
+        if case let .resting(_, end, total) = restState, !restOverride {
+            restActive = true
+            restRemaining = max(0, Int(end.timeIntervalSinceNow))
+            restTotal = Int(total)
         }
-        thumbTimeLabel.stringValue = thumbnailTimeText(remaining)
-        thumbTimeLabel.alphaValue = running ? 1 : 0.5
-        thumbDetailLabel.attributedStringValue = thumbnailTitle(effectiveTitle())
-        thumbDetailLabel.alignment = .left
+
+        let style = restActive ? Prefs.thumbRestStyle : Prefs.thumbFocusStyle
+        let clockMode = style == "clock"
+
+        if clockMode {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "HH:mm"
+            thumbTimeLabel.stringValue = formatter.string(from: Date())
+            thumbRing.isHidden = false
+            let total = Double(max(1, restActive ? restTotal : totalSeconds))
+            let remain = Double(max(0, restActive ? restRemaining : remaining))
+            thumbRing.progress = CGFloat(min(1, max(0, remain / total)))
+            thumbRing.color = restActive
+                ? NSColor(srgbRed: 0.36, green: 0.44, blue: 0.78, alpha: 1)
+                : phase.accent
+        } else {
+            thumbTimeLabel.stringValue = thumbnailTimeText(restActive ? restRemaining : remaining)
+            thumbRing.isHidden = true
+        }
+        thumbTimeLabel.alphaValue = (restActive || running) ? 1 : 0.5
+
+        thumbTomatoLabel.stringValue = restActive ? "☕️" : "🍅"
+        if restActive {
+            thumbDetailLabel.stringValue = "休息"
+            thumbDetailLabel.font = .systemFont(ofSize: 15, weight: .medium)
+            thumbDetailLabel.alignment = .left
+        } else {
+            thumbDetailLabel.attributedStringValue = thumbnailTitle(effectiveTitle())
+            thumbDetailLabel.alignment = .left
+        }
+
         thumbQuoteLabel.text = quoteLineText()
         thumbQuoteLabel.font = quoteFont()
         thumbQuoteAuthorLabel.font = quoteAuthorFont()

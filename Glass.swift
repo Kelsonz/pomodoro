@@ -538,3 +538,34 @@ final class MultilineTextView: NSView {
                                 attributes: attributes())
     }
 }
+
+// MARK: - Mini progress ring
+
+final class MiniRingView: NSView {
+    var progress: CGFloat = 0 { didSet { needsDisplay = true } }
+    var color: NSColor = .systemRed { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let lineWidth: CGFloat = 2.5
+        let rect = bounds.insetBy(dx: lineWidth / 2 + 0.5, dy: lineWidth / 2 + 0.5)
+        guard rect.width > 0 else { return }
+
+        let track = NSBezierPath(ovalIn: rect)
+        track.lineWidth = lineWidth
+        color.withAlphaComponent(0.18).setStroke()
+        track.stroke()
+
+        let clamped = min(1, max(0, progress))
+        guard clamped > 0.001 else { return }
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        let radius = rect.width / 2
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: center, radius: radius,
+                      startAngle: 90, endAngle: 90 - 360 * clamped,
+                      clockwise: true)
+        arc.lineWidth = lineWidth
+        arc.lineCapStyle = .round
+        color.setStroke()
+        arc.stroke()
+    }
+}
