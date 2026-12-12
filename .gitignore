@@ -18,3 +18,5 @@ hero_thumb.png
 
 __pycache__/
 *.pyc
+
+*.log
