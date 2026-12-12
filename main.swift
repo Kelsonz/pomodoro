@@ -58,7 +58,7 @@ struct Prefs {
             "quoteText": "",
             "quoteAuthor": "",
             "quoteDate": "",
-            "quoteSize": 11,
+            "quoteSize": 12,
             "quoteFamily": "",
         ])
     }
@@ -675,7 +675,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
         let quoteWidth = width - 28
         let boundHeight = thumbQuoteLabel.measuredHeight(width: quoteWidth)
-        let authorHeight: CGFloat = 13
+        let authorFontSize = thumbQuoteAuthorLabel.font?.pointSize ?? 10
+        let authorHeight: CGFloat = ceil(authorFontSize * 1.45)
         let gap: CGFloat = 1
         let available = rowY - 8
         var quoteHeight = boundHeight
@@ -723,6 +724,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             thumbDetailLabel.alignment = .left
             thumbQuoteLabel.text = quoteLineText()
         thumbQuoteLabel.font = quoteFont()
+        thumbQuoteAuthorLabel.font = quoteAuthorFont()
         thumbQuoteAuthorLabel.stringValue = quoteAuthorText()
         layoutThumbnail()
             return
@@ -733,12 +735,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         thumbDetailLabel.alignment = .left
         thumbQuoteLabel.text = quoteLineText()
         thumbQuoteLabel.font = quoteFont()
+        thumbQuoteAuthorLabel.font = quoteAuthorFont()
         thumbQuoteAuthorLabel.stringValue = quoteAuthorText()
         layoutThumbnail()
     }
 
     func quoteFont() -> NSFont {
         let size = CGFloat(Prefs.quoteSize)
+        if Prefs.quoteFamily.isEmpty {
+            return Huazi.font(size: size)
+        }
+        return Huazi.font(size: size, familyID: Prefs.quoteFamily)
+    }
+
+    func quoteAuthorFont() -> NSFont {
+        let size = max(8, CGFloat(Prefs.quoteSize) - 1)
         if Prefs.quoteFamily.isEmpty {
             return Huazi.font(size: size)
         }
@@ -1708,6 +1719,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
     // MARK: Rendering
 
+    func applyTimeLabel(_ text: String) {
+        timeLabel.stringValue = text
+        let maxWidth: CGFloat = 178
+        var size: CGFloat = 52
+        while size > 22 {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
+            let width = (text as NSString).size(withAttributes: [.font: font]).width
+            if width <= maxWidth { break }
+            size -= 2
+        }
+        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
+    }
+
     func refresh() {
         if case let .resting(label, end, total) = restState, !restOverride {
             renderRest(label: label, end: end, total: total)
@@ -1718,7 +1742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         resetButton.isEnabled = true
         skipButton.isEnabled = true
 
-        timeLabel.stringValue = formatted(remaining)
+        applyTimeLabel(formatted(remaining))
         timeLabel.alphaValue = running ? 1 : 0.5
         ringView.progress = totalSeconds > 0 ? CGFloat(remaining) / CGFloat(totalSeconds) : 0
         ringView.color = phase.accent
@@ -1734,7 +1758,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
     func renderRest(label: String, end: Date, total: TimeInterval) {
         let restRemaining = max(0, Int(end.timeIntervalSinceNow))
-        timeLabel.stringValue = formatted(restRemaining)
+        applyTimeLabel(formatted(restRemaining))
         timeLabel.alphaValue = 0.8
         if !restMoods.contains(moodLabel.stringValue) {
             moodLabel.stringValue = restMoods.randomElement() ?? "(－_－) zzZ"
