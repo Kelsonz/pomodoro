@@ -55,6 +55,9 @@ struct Prefs {
             "thumbnailMode": true,
             "thumbnailSeconds": true,
             "autoCollapse": true,
+            "quoteText": "",
+            "quoteAuthor": "",
+            "quoteDate": "",
         ])
     }
 
@@ -81,6 +84,9 @@ struct Prefs {
     static var thumbnailMode: Bool { d.bool(forKey: "thumbnailMode") }
     static var thumbnailSeconds: Bool { d.bool(forKey: "thumbnailSeconds") }
     static var autoCollapse: Bool { d.bool(forKey: "autoCollapse") }
+    static var quoteText: String { d.string(forKey: "quoteText") ?? "" }
+    static var quoteAuthor: String { d.string(forKey: "quoteAuthor") ?? "" }
+    static var quoteDate: String { d.string(forKey: "quoteDate") ?? "" }
 
     static func color(from text: String) -> NSColor {
         let parts = text.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -270,7 +276,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     var thumbnail: Panel!
     var thumbTimeLabel: NSTextField!
     var thumbDetailLabel: NSTextField!
-    var thumbBar: ProgressLineView!
+    var thumbQuoteLabel: NSTextField!
+    var thumbQuoteAuthorLabel: NSTextField!
+    var dailyQuoteText = ""
+    var dailyQuoteAuthor = ""
+    var quoteRequestInFlight = false
     var sessionScheduleTitle = ""
     var lastExpandTime = Date.distantPast
     var pixelTomato: PixelTomatoView?
@@ -285,6 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         buildStatusItem()
         buildPanel()
         buildThumbnail()
+        refreshDailyQuote()
         requestNotificationPermission()
         startTicker()
 
@@ -293,6 +304,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         if Prefs.calendarSyncEnabled {
             CalendarSync.shared.requestAccess { [weak self] _ in
                 DispatchQueue.main.async { self?.refreshCalendarMenu() }
+            }
+        }
+
+        if CommandLine.arguments.contains("-autoExpand") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9.5) {
+                self.expandThumbnail()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    print("EXPAND thumbnail frame=", self.thumbnail.frame, "panel frame=", self.panel.frame)
+                }
             }
         }
 
@@ -558,11 +578,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     // MARK: Collapsed thumbnail
 
     func buildThumbnail() {
-        let size = NSSize(width: 300, height: 84)
+        let size = NSSize(width: 300, height: 104)
         thumbnail = Panel(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.borderless],
                           backing: .buffered,
                           defer: false)
+        thumbnail.contentMinSize = size
+        thumbnail.contentMaxSize = size
         thumbnail.isFloatingPanel = true
         thumbnail.level = .floating
         thumbnail.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -592,9 +614,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         thumbDetailLabel = PassthroughLabel(labelWithString: "")
         thumbDetailLabel.lineBreakMode = .byTruncatingTail
         thumbDetailLabel.alignment = .left
-        thumbDetailLabel.maximumNumberOfLines = 2
-        thumbDetailLabel.cell?.wraps = true
-        thumbDetailLabel.cell?.usesSingleLineMode = false
+        thumbDetailLabel.maximumNumberOfLines = 1
+        thumbDetailLabel.lineBreakMode = .byTruncatingTail
+
+        thumbQuoteLabel = PassthroughLabel(labelWithString: "")
+        thumbQuoteLabel.font = .systemFont(ofSize: 10.5)
+        thumbQuoteLabel.textColor = .secondaryLabelColor
+        thumbQuoteLabel.lineBreakMode = .byTruncatingTail
+        thumbQuoteLabel.maximumNumberOfLines = 3
+        thumbQuoteLabel.cell?.wraps = true
+        thumbQuoteLabel.cell?.usesSingleLineMode = false
+        thumbQuoteLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        thumbQuoteLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+
+        thumbQuoteAuthorLabel = PassthroughLabel(labelWithString: "")
+        thumbQuoteAuthorLabel.font = .systemFont(ofSize: 10)
+        thumbQuoteAuthorLabel.textColor = .tertiaryLabelColor
+        thumbQuoteAuthorLabel.alignment = .right
+        thumbQuoteAuthorLabel.lineBreakMode = .byTruncatingTail
+        thumbQuoteAuthorLabel.maximumNumberOfLines = 1
+        thumbQuoteAuthorLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         thumbDetailLabel.setContentHuggingPriority(.init(1), for: .horizontal)
         thumbDetailLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         thumbTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -604,7 +643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         pixel.color = NSColor.labelColor.withAlphaComponent(0.5)
         pixelTomato = pixel
 
-        for view in [tomato, thumbTimeLabel, thumbDetailLabel, pixel] {
+        for view in [tomato, thumbTimeLabel, thumbDetailLabel, thumbQuoteLabel, thumbQuoteAuthorLabel, pixel] {
             view!.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view!)
         }
@@ -616,15 +655,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             thumbTimeLabel.leadingAnchor.constraint(equalTo: tomato.trailingAnchor, constant: 4),
             thumbTimeLabel.centerYAnchor.constraint(equalTo: tomato.centerYAnchor),
 
-            pixel.leadingAnchor.constraint(equalTo: thumbTimeLabel.trailingAnchor, constant: 10),
+            thumbDetailLabel.leadingAnchor.constraint(equalTo: thumbTimeLabel.trailingAnchor, constant: 8),
+            thumbDetailLabel.trailingAnchor.constraint(equalTo: pixel.leadingAnchor, constant: -8),
+            thumbDetailLabel.centerYAnchor.constraint(equalTo: tomato.centerYAnchor),
+
+            pixel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
             pixel.centerYAnchor.constraint(equalTo: tomato.centerYAnchor),
             pixel.widthAnchor.constraint(equalToConstant: 18),
             pixel.heightAnchor.constraint(equalToConstant: 18),
 
-            thumbDetailLabel.topAnchor.constraint(equalTo: tomato.bottomAnchor, constant: 4),
-            thumbDetailLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            thumbDetailLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            thumbQuoteLabel.topAnchor.constraint(equalTo: tomato.bottomAnchor, constant: 5),
+            thumbQuoteLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            thumbQuoteLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+
+            thumbQuoteAuthorLabel.topAnchor.constraint(equalTo: thumbQuoteLabel.bottomAnchor, constant: 1),
+            thumbQuoteAuthorLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            thumbQuoteAuthorLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
         ])
+        if CommandLine.arguments.contains("-debugThumb") {
+            print("THUMB built window=", thumbnail.frame, "content=", content.frame, "fitting=", content.fittingSize)
+        }
     }
 
     func showThumbnail() {
@@ -656,12 +706,188 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             thumbTimeLabel.stringValue = thumbnailTimeText(restRemaining)
             thumbDetailLabel.attributedStringValue = thumbnailTitle("🌙 休息")
             thumbDetailLabel.alignment = .left
+            thumbQuoteLabel.stringValue = quoteLineText()
+        thumbQuoteAuthorLabel.stringValue = quoteAuthorText()
             return
         }
         thumbTimeLabel.stringValue = thumbnailTimeText(remaining)
         thumbTimeLabel.alphaValue = running ? 1 : 0.5
         thumbDetailLabel.attributedStringValue = thumbnailTitle(effectiveTitle())
         thumbDetailLabel.alignment = .left
+        thumbQuoteLabel.stringValue = quoteLineText()
+        thumbQuoteAuthorLabel.stringValue = quoteAuthorText()
+    }
+
+    func quoteLineText() -> String {
+        guard !dailyQuoteText.isEmpty else { return "「今天也要好好专注」" }
+        return "「\(dailyQuoteText)」"
+    }
+
+    func quoteAuthorText() -> String {
+        guard !dailyQuoteAuthor.isEmpty else { return "" }
+        return "—— \(dailyQuoteAuthor)"
+    }
+
+    func refreshDailyQuote() {
+        let today = Self.dayKey(Date())
+        if Prefs.quoteDate == today, !Prefs.quoteText.isEmpty {
+            dailyQuoteText = Prefs.quoteText
+            dailyQuoteAuthor = Prefs.quoteAuthor
+            return
+        }
+        fetchDailyQuote()
+    }
+
+    static func dayKey(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: date)
+    }
+
+    static func dayOfYear() -> Int {
+        Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 1
+    }
+
+    func fetchDailyQuote() {
+        guard !quoteRequestInFlight else { return }
+        quoteRequestInFlight = true
+        guard let url = URL(string: "https://www.douban.com/club/guomaimai/timeline") else {
+            quoteRequestInFlight = false
+            useFallbackQuote()
+            return
+        }
+        var request = URLRequest(url: url)
+        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                         forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            guard let self else { return }
+            let quotes = data.flatMap { String(data: $0, encoding: .utf8) }.map(Self.parseTimelineQuotes) ?? []
+            DispatchQueue.main.async {
+                guard !quotes.isEmpty else {
+                    self.quoteRequestInFlight = false
+                    self.useFallbackQuote()
+                    return
+                }
+                let quote = quotes[Self.dayOfYear() % quotes.count]
+                self.fetchDoubanAuthor(for: quote) { author in
+                    self.quoteRequestInFlight = false
+                    if let author, !author.isEmpty {
+                        self.dailyQuoteText = quote
+                        self.dailyQuoteAuthor = author
+                        self.saveDailyQuote()
+                    } else {
+                        self.useFallbackQuote()
+                    }
+                }
+            }
+        }.resume()
+    }
+
+    static func parseTimelineQuotes(_ page: String) -> [String] {
+        let pattern = "果麦日签</a>#\\s*(.*?)</p>"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else { return [] }
+        let range = NSRange(page.startIndex..., in: page)
+        return regex.matches(in: page, options: [], range: range).compactMap { match in
+            guard let textRange = Range(match.range(at: 1), in: page) else { return nil }
+            let raw = String(page[textRange])
+            let stripped = raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            return Self.decodeEntities(stripped).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    static func decodeEntities(_ text: String) -> String {
+        var result = text
+        let map = ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&nbsp;": " "]
+        for (key, value) in map {
+            result = result.replacingOccurrences(of: key, with: value)
+        }
+        return result
+    }
+
+    func fetchDoubanAuthor(for quote: String, completion: @escaping (String?) -> Void) {
+        fetchDoubanAuthor(for: quote, lengths: [24, 18, 12], completion: completion)
+    }
+
+    private func fetchDoubanAuthor(for quote: String, lengths: [Int], completion: @escaping (String?) -> Void) {
+        guard let length = lengths.first else {
+            completion(nil)
+            return
+        }
+        let prefix = String(quote.prefix(length))
+        guard let encoded = prefix.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://book.douban.com/subject_search?search_text=\(encoded)&cat=1001") else {
+            completion(nil)
+            return
+        }
+        var request = URLRequest(url: url)
+        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                         forHTTPHeaderField: "User-Agent")
+        request.setValue("https://book.douban.com/", forHTTPHeaderField: "Referer")
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            guard let self else { return }
+            var author: String?
+            if let data, let page = String(data: data, encoding: .utf8) {
+                author = Self.parseSearchAuthor(page)
+            }
+            if let author {
+                DispatchQueue.main.async { completion(author) }
+            } else {
+                self.fetchDoubanAuthor(for: quote, lengths: Array(lengths.dropFirst()), completion: completion)
+            }
+        }.resume()
+    }
+
+    static func parseSearchAuthor(_ page: String) -> String? {
+        let pattern = "window\\.__DATA__\\s*=\\s*(\\{.*?\\});"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]),
+              let match = regex.firstMatch(in: page, options: [], range: NSRange(page.startIndex..., in: page)),
+              let dataRange = Range(match.range(at: 1), in: page),
+              let data = String(page[dataRange]).data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = json["items"] as? [[String: Any]],
+              let first = items.first,
+              let abstract = first["abstract"] as? String else { return nil }
+        let author = abstract.components(separatedBy: "/").first?
+            .replacingOccurrences(of: "\\[[^\\]]*\\]\\s*", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let author, !author.isEmpty else { return nil }
+        return author
+    }
+
+    func saveDailyQuote() {
+        Prefs.d.set(dailyQuoteText, forKey: "quoteText")
+        Prefs.d.set(dailyQuoteAuthor, forKey: "quoteAuthor")
+        Prefs.d.set(Self.dayKey(Date()), forKey: "quoteDate")
+        updateThumbnail()
+    }
+
+    func useFallbackQuote() {
+        let fallback: [(String, String)] = [
+            ("生活不是等待暴风雨过去，而是学会在雨中跳舞。", "维维安·格林"),
+            ("我们都在阴沟里，但仍有人仰望星空。", "奥斯卡·王尔德"),
+            ("人生如逆旅，我亦是行人。", "苏轼"),
+            ("所有的坚持，都是因为热爱。", "汪曾祺"),
+            ("你要做一个不动声色的大人了。", "村上春树"),
+            ("愿中国青年都摆脱冷气，只是向上走。", "鲁迅"),
+            ("世界以痛吻我，要我报之以歌。", "泰戈尔"),
+            ("慢慢来，比较快。", "木心"),
+            ("凡事需多听但少言，聆听他人之意见，但保留自己之判断。", "莎士比亚"),
+            ("认识你自己。", "苏格拉底"),
+            ("人生的意义不在于活得长，而在于活得好。", "塞内加"),
+            ("不要因为走得太远，忘记我们为什么出发。", "纪伯伦"),
+            ("所有的日子都去吧，我期待明天。", "海子"),
+            ("真正的勇敢，是认清生活的真相后依然热爱生活。", "罗曼·罗兰"),
+            ("我们一路奋战，不是为了改变世界，而是为了不让世界改变我们。", "岩井俊二"),
+            ("你生而有翼，为何竟愿一生匍匐前行。", "鲁米"),
+            ("愿你有前进一寸的勇气，亦有后退一尺的从容。", "汪国真"),
+            ("纵有疾风起，人生不言弃。", "保罗·瓦雷里"),
+            ("人是为了活着本身而活着，而不是为了活着之外的任何事物而活着。", "余华"),
+        ]
+        let pick = fallback[Self.dayOfYear() % fallback.count]
+        dailyQuoteText = pick.0
+        dailyQuoteAuthor = pick.1
+        saveDailyQuote()
     }
 
     func thumbnailTitle(_ text: String) -> NSAttributedString {
@@ -735,7 +961,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
     @objc func expandThumbnail() {
         lastExpandTime = Date()
+        var frame = panel.frame
+        frame.size.height = 404
+        frame.origin = NSPoint(x: thumbnail.frame.minX,
+                               y: thumbnail.frame.maxY - frame.height)
+        if let screen = panel.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            if frame.minY < visible.minY { frame.origin.y = visible.minY }
+            if frame.maxY > visible.maxY { frame.origin.y = visible.maxY - frame.height }
+            if frame.minX < visible.minX { frame.origin.x = visible.minX }
+            if frame.maxX > visible.maxX { frame.origin.x = visible.maxX - frame.width }
+        }
         hideThumbnail()
+        panel.setFrame(frame, display: true)
+        panel.contentView?.needsLayout = true
+        panel.contentView?.layoutSubtreeIfNeeded()
         presentPanel(activating: true)
     }
 
@@ -1112,7 +1352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     // MARK: Panel
 
     func buildPanel() {
-        let size = NSSize(width: 300, height: 434)
+        let size = NSSize(width: 300, height: 404)
         panel = Panel(contentRect: NSRect(origin: .zero, size: size),
                       styleMask: [.borderless],
                       backing: .buffered,
