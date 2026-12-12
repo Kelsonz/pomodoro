@@ -58,6 +58,8 @@ struct Prefs {
             "quoteText": "",
             "quoteAuthor": "",
             "quoteDate": "",
+            "quoteSize": 11,
+            "quoteFamily": "",
         ])
     }
 
@@ -87,6 +89,8 @@ struct Prefs {
     static var quoteText: String { d.string(forKey: "quoteText") ?? "" }
     static var quoteAuthor: String { d.string(forKey: "quoteAuthor") ?? "" }
     static var quoteDate: String { d.string(forKey: "quoteDate") ?? "" }
+    static var quoteSize: Int { max(8, min(18, d.integer(forKey: "quoteSize"))) }
+    static var quoteFamily: String { d.string(forKey: "quoteFamily") ?? "" }
 
     static func color(from text: String) -> NSColor {
         let parts = text.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -276,7 +280,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     var thumbnail: Panel!
     var thumbTimeLabel: NSTextField!
     var thumbDetailLabel: NSTextField!
-    var thumbQuoteLabel: NSTextField!
+    var thumbTomatoLabel: NSTextField!
+    var thumbPixel: PixelTomatoView!
+    var thumbQuoteLabel: MultilineTextView!
     var thumbQuoteAuthorLabel: NSTextField!
     var dailyQuoteText = ""
     var dailyQuoteAuthor = ""
@@ -602,10 +608,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         doubleClick.numberOfClicksRequired = 2
         content.addGestureRecognizer(doubleClick)
 
-        let tomato = PassthroughLabel(labelWithString: "🍅")
-        tomato.font = .systemFont(ofSize: 15)
-        tomato.setContentHuggingPriority(.required, for: .horizontal)
-        tomato.setContentCompressionResistancePriority(.required, for: .horizontal)
+        thumbTomatoLabel = PassthroughLabel(labelWithString: "🍅")
+        thumbTomatoLabel.font = .systemFont(ofSize: 15)
 
         thumbTimeLabel = PassthroughLabel(labelWithString: "25:00")
         thumbTimeLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .medium)
@@ -615,17 +619,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         thumbDetailLabel.lineBreakMode = .byTruncatingTail
         thumbDetailLabel.alignment = .left
         thumbDetailLabel.maximumNumberOfLines = 1
-        thumbDetailLabel.lineBreakMode = .byTruncatingTail
 
-        thumbQuoteLabel = PassthroughLabel(labelWithString: "")
+        thumbQuoteLabel = MultilineTextView()
         thumbQuoteLabel.font = .systemFont(ofSize: 10.5)
         thumbQuoteLabel.textColor = .secondaryLabelColor
-        thumbQuoteLabel.lineBreakMode = .byTruncatingTail
-        thumbQuoteLabel.maximumNumberOfLines = 3
-        thumbQuoteLabel.cell?.wraps = true
-        thumbQuoteLabel.cell?.usesSingleLineMode = false
-        thumbQuoteLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        thumbQuoteLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+        thumbQuoteLabel.alignment = .left
 
         thumbQuoteAuthorLabel = PassthroughLabel(labelWithString: "")
         thumbQuoteAuthorLabel.font = .systemFont(ofSize: 10)
@@ -633,47 +631,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         thumbQuoteAuthorLabel.alignment = .right
         thumbQuoteAuthorLabel.lineBreakMode = .byTruncatingTail
         thumbQuoteAuthorLabel.maximumNumberOfLines = 1
-        thumbQuoteAuthorLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        thumbDetailLabel.setContentHuggingPriority(.init(1), for: .horizontal)
-        thumbDetailLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        thumbTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
-        thumbTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let pixel = PixelTomatoView()
-        pixel.color = NSColor.labelColor.withAlphaComponent(0.5)
-        pixelTomato = pixel
+        thumbPixel = PixelTomatoView()
+        thumbPixel.color = NSColor.labelColor.withAlphaComponent(0.5)
+        pixelTomato = thumbPixel
 
-        for view in [tomato, thumbTimeLabel, thumbDetailLabel, thumbQuoteLabel, thumbQuoteAuthorLabel, pixel] {
-            view!.translatesAutoresizingMaskIntoConstraints = false
-            content.addSubview(view!)
+        let views: [NSView] = [thumbTomatoLabel, thumbTimeLabel, thumbDetailLabel, thumbQuoteLabel, thumbQuoteAuthorLabel, thumbPixel]
+        for view in views {
+            view.translatesAutoresizingMaskIntoConstraints = true
+            content.addSubview(view)
         }
+        layoutThumbnail()
+    }
 
-        NSLayoutConstraint.activate([
-            tomato.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            tomato.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+    func layoutThumbnail() {
+        guard let content = thumbnail?.contentView else { return }
+        let width = content.bounds.width
+        let height = content.bounds.height
+        let topInset: CGFloat = 12
+        let rowHeight: CGFloat = 18
+        let rowY = height - topInset - rowHeight
 
-            thumbTimeLabel.leadingAnchor.constraint(equalTo: tomato.trailingAnchor, constant: 4),
-            thumbTimeLabel.centerYAnchor.constraint(equalTo: tomato.centerYAnchor),
+        thumbTomatoLabel.sizeToFit()
+        var tomatoFrame = thumbTomatoLabel.frame
+        tomatoFrame.origin = NSPoint(x: 14, y: rowY + (rowHeight - tomatoFrame.height) / 2)
+        thumbTomatoLabel.frame = tomatoFrame
 
-            thumbDetailLabel.leadingAnchor.constraint(equalTo: thumbTimeLabel.trailingAnchor, constant: 8),
-            thumbDetailLabel.trailingAnchor.constraint(equalTo: pixel.leadingAnchor, constant: -8),
-            thumbDetailLabel.centerYAnchor.constraint(equalTo: tomato.centerYAnchor),
+        let timeFont = thumbTimeLabel.font ?? .monospacedDigitSystemFont(ofSize: 18, weight: .medium)
+        let timeSize = (thumbTimeLabel.stringValue as NSString).size(withAttributes: [.font: timeFont])
+        let timeX = tomatoFrame.maxX + 4
+        thumbTimeLabel.frame = NSRect(x: timeX,
+                                      y: rowY + (rowHeight - ceil(timeSize.height)) / 2,
+                                      width: ceil(timeSize.width),
+                                      height: ceil(timeSize.height))
 
-            pixel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            pixel.centerYAnchor.constraint(equalTo: tomato.centerYAnchor),
-            pixel.widthAnchor.constraint(equalToConstant: 18),
-            pixel.heightAnchor.constraint(equalToConstant: 18),
+        let pixelSize: CGFloat = 18
+        let pixelX = width - 12 - pixelSize
+        thumbPixel.frame = NSRect(x: pixelX, y: rowY + (rowHeight - pixelSize) / 2, width: pixelSize, height: pixelSize)
 
-            thumbQuoteLabel.topAnchor.constraint(equalTo: tomato.bottomAnchor, constant: 5),
-            thumbQuoteLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            thumbQuoteLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+        let nameX = thumbTimeLabel.frame.maxX + 8
+        let nameWidth = max(20, pixelX - 8 - nameX)
+        thumbDetailLabel.frame = NSRect(x: nameX, y: rowY + 1, width: nameWidth, height: rowHeight)
 
-            thumbQuoteAuthorLabel.topAnchor.constraint(equalTo: thumbQuoteLabel.bottomAnchor, constant: 1),
-            thumbQuoteAuthorLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            thumbQuoteAuthorLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-        ])
+        let quoteWidth = width - 28
+        let boundHeight = thumbQuoteLabel.measuredHeight(width: quoteWidth)
+        let authorHeight: CGFloat = 13
+        let gap: CGFloat = 1
+        let available = rowY - 8
+        var quoteHeight = boundHeight
+        if quoteHeight + gap + authorHeight > available {
+            quoteHeight = max(14, available - gap - authorHeight)
+        }
+        let blockHeight = quoteHeight + gap + authorHeight
+        let blockY = 8 + max(0, (available - blockHeight) / 2)
+
+        thumbQuoteLabel.frame = NSRect(x: 14, y: blockY + authorHeight + gap, width: quoteWidth, height: quoteHeight)
+        thumbQuoteAuthorLabel.frame = NSRect(x: 14, y: blockY, width: quoteWidth, height: authorHeight)
         if CommandLine.arguments.contains("-debugThumb") {
-            print("THUMB built window=", thumbnail.frame, "content=", content.frame, "fitting=", content.fittingSize)
+            print("LAYOUT quote len=", thumbQuoteLabel.text.count, "boundH=", boundHeight, "quoteH=", quoteHeight, "quoteFrame=", thumbQuoteLabel.frame)
         }
     }
 
@@ -706,16 +721,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             thumbTimeLabel.stringValue = thumbnailTimeText(restRemaining)
             thumbDetailLabel.attributedStringValue = thumbnailTitle("🌙 休息")
             thumbDetailLabel.alignment = .left
-            thumbQuoteLabel.stringValue = quoteLineText()
+            thumbQuoteLabel.text = quoteLineText()
+        thumbQuoteLabel.font = quoteFont()
         thumbQuoteAuthorLabel.stringValue = quoteAuthorText()
+        layoutThumbnail()
             return
         }
         thumbTimeLabel.stringValue = thumbnailTimeText(remaining)
         thumbTimeLabel.alphaValue = running ? 1 : 0.5
         thumbDetailLabel.attributedStringValue = thumbnailTitle(effectiveTitle())
         thumbDetailLabel.alignment = .left
-        thumbQuoteLabel.stringValue = quoteLineText()
+        thumbQuoteLabel.text = quoteLineText()
+        thumbQuoteLabel.font = quoteFont()
         thumbQuoteAuthorLabel.stringValue = quoteAuthorText()
+        layoutThumbnail()
+    }
+
+    func quoteFont() -> NSFont {
+        let size = CGFloat(Prefs.quoteSize)
+        if Prefs.quoteFamily.isEmpty {
+            return Huazi.font(size: size)
+        }
+        return Huazi.font(size: size, familyID: Prefs.quoteFamily)
     }
 
     func quoteLineText() -> String {

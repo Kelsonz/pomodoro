@@ -312,6 +312,9 @@ final class SettingsWindow: NSPanel {
     private let sizeSlider = NSSlider()
     private let sizeValue = NSTextField(labelWithString: "")
     private let preview = NSTextField(labelWithString: "")
+    private let quoteFontPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let quoteSizeSlider = NSSlider()
+    private let quoteSizeValue = NSTextField(labelWithString: "")
     private let thumbnailSecondsCheck = NSButton(checkboxWithTitle: "缩略图显示秒", target: nil, action: nil)
     private let autoCollapseCheck = NSButton(checkboxWithTitle: "开始后自动收为缩略图", target: nil, action: nil)
 
@@ -393,46 +396,66 @@ final class SettingsWindow: NSPanel {
         preview.alignment = .center
         preview.frame = NSRect(x: 24, y: height - 252, width: 472, height: 36)
 
-        thumbnailSecondsCheck.frame = NSRect(x: 24, y: height - 300, width: 130, height: 20)
+        let quoteLabel = rowLabel("名言")
+        quoteLabel.frame = NSRect(x: 24, y: height - 296, width: 30, height: 18)
+        quoteFontPopup.frame = NSRect(x: 58, y: height - 300, width: 150, height: 24)
+        quoteFontPopup.target = self
+        quoteFontPopup.action = #selector(quoteStyleChanged)
+
+        let quoteSizeLabel = rowLabel("字号")
+        quoteSizeLabel.frame = NSRect(x: 220, y: height - 296, width: 30, height: 18)
+        quoteSizeSlider.frame = NSRect(x: 254, y: height - 302, width: 130, height: 20)
+        quoteSizeSlider.target = self
+        quoteSizeSlider.action = #selector(quoteStyleChanged)
+        quoteSizeSlider.minValue = 8
+        quoteSizeSlider.maxValue = 18
+        quoteSizeSlider.numberOfTickMarks = 11
+        quoteSizeSlider.allowsTickMarkValuesOnly = true
+
+        quoteSizeValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        quoteSizeValue.textColor = .secondaryLabelColor
+        quoteSizeValue.frame = NSRect(x: 392, y: height - 298, width: 30, height: 16)
+
+        thumbnailSecondsCheck.frame = NSRect(x: 24, y: height - 344, width: 130, height: 20)
         thumbnailSecondsCheck.target = self
         thumbnailSecondsCheck.action = #selector(thumbnailSecondsChanged)
 
-        autoCollapseCheck.frame = NSRect(x: 168, y: height - 300, width: 240, height: 20)
+        autoCollapseCheck.frame = NSRect(x: 168, y: height - 344, width: 240, height: 20)
         autoCollapseCheck.target = self
         autoCollapseCheck.action = #selector(autoCollapseChanged)
 
         let restTitle = sectionLabel("硬性休息")
-        restTitle.frame = NSRect(x: 24, y: height - 326, width: 200, height: 16)
+        restTitle.frame = NSRect(x: 24, y: height - 372, width: 200, height: 16)
 
         let windowsLabel = rowLabel("休息时段")
-        windowsLabel.frame = NSRect(x: 24, y: height - 354, width: 70, height: 18)
-        windowsField.frame = NSRect(x: 100, y: height - 357, width: 396, height: 22)
+        windowsLabel.frame = NSRect(x: 24, y: height - 400, width: 70, height: 18)
+        windowsField.frame = NSRect(x: 100, y: height - 403, width: 396, height: 22)
         windowsField.placeholderString = "12:00-13:30, 22:30-07:00"
 
-        weekendCheck.frame = NSRect(x: 24, y: height - 384, width: 180, height: 20)
+        weekendCheck.frame = NSRect(x: 24, y: height - 430, width: 180, height: 20)
 
         let holidaysLabel = rowLabel("节假日")
-        holidaysLabel.frame = NSRect(x: 24, y: height - 416, width: 70, height: 18)
-        holidaysField.frame = NSRect(x: 100, y: height - 419, width: 396, height: 22)
+        holidaysLabel.frame = NSRect(x: 24, y: height - 462, width: 70, height: 18)
+        holidaysField.frame = NSRect(x: 100, y: height - 465, width: 396, height: 22)
         holidaysField.placeholderString = "2026-01-01, 2026-02-17"
 
         let hint = NSTextField(labelWithString: "时段格式 HH:mm-HH:mm；节假日格式 yyyy-MM-dd，多项用逗号分隔")
         hint.font = .systemFont(ofSize: 10.5)
         hint.textColor = .tertiaryLabelColor
-        hint.frame = NSRect(x: 100, y: height - 440, width: 396, height: 14)
+        hint.frame = NSRect(x: 100, y: height - 486, width: 396, height: 14)
 
         let calendarTitle = sectionLabel("日历")
-        calendarTitle.frame = NSRect(x: 24, y: height - 476, width: 200, height: 16)
+        calendarTitle.frame = NSRect(x: 24, y: height - 522, width: 200, height: 16)
 
-        calendarCheck.frame = NSRect(x: 24, y: height - 504, width: 260, height: 20)
+        calendarCheck.frame = NSRect(x: 24, y: height - 550, width: 260, height: 20)
 
         let authButton = makeGlassButton(title: "请求权限", target: self, action: #selector(requestCalendar))
         authButton.controlSize = .regular
-        authButton.frame = NSRect(x: 24, y: height - 536, width: 92, height: 24)
+        authButton.frame = NSRect(x: 24, y: height - 582, width: 92, height: 24)
 
         calendarStatus.font = .systemFont(ofSize: 11)
         calendarStatus.textColor = .secondaryLabelColor
-        calendarStatus.frame = NSRect(x: 128, y: height - 532, width: 360, height: 16)
+        calendarStatus.frame = NSRect(x: 128, y: height - 578, width: 360, height: 16)
 
         let cancel = makeGlassButton(title: "取消", target: self, action: #selector(cancel))
         cancel.controlSize = .regular
@@ -446,6 +469,7 @@ final class SettingsWindow: NSPanel {
         let views: [NSView] = [heading, durationTitle, focusLabel, focusField, focusUnit,
                                shortLabel, shortField, shortUnit, longLabel, longField, longUnit,
                                huaziTitle, fontLabel, fontPopup, sizeLabel, sizeSlider, sizeValue, preview,
+                               quoteLabel, quoteFontPopup, quoteSizeLabel, quoteSizeSlider, quoteSizeValue,
                                thumbnailSecondsCheck, autoCollapseCheck,
                                restTitle, windowsLabel, windowsField, weekendCheck,
                                holidaysLabel, holidaysField, hint,
@@ -501,6 +525,18 @@ final class SettingsWindow: NSPanel {
         autoCollapseCheck.state = Prefs.autoCollapse ? .on : .off
         autoCollapseCheck.isEnabled = Prefs.thumbnailMode
         autoCollapseCheck.toolTip = Prefs.thumbnailMode ? nil : "先在菜单栏开启「显示缩略图」"
+        quoteFontPopup.removeAllItems()
+        for family in Huazi.families() {
+            quoteFontPopup.addItem(withTitle: family.title)
+            quoteFontPopup.lastItem?.representedObject = family.id
+        }
+        let selectedQuoteFamily = Prefs.quoteFamily.isEmpty ? Prefs.huaziFamily : Prefs.quoteFamily
+        if let index = quoteFontPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == selectedQuoteFamily }) {
+            quoteFontPopup.selectItem(at: index)
+        }
+        quoteSizeSlider.doubleValue = Double(Prefs.quoteSize)
+        quoteSizeValue.stringValue = "\(Prefs.quoteSize)"
+
         sizeSlider.doubleValue = Double(Prefs.huaziSize)
         sizeValue.stringValue = "\(Prefs.huaziSize)"
         updatePreview()
@@ -527,6 +563,15 @@ final class SettingsWindow: NSPanel {
 
     @objc private func autoCollapseChanged() {
         Prefs.d.set(autoCollapseCheck.state == .on, forKey: "autoCollapse")
+        onLiveChange?()
+    }
+
+    @objc private func quoteStyleChanged() {
+        if let id = quoteFontPopup.selectedItem?.representedObject as? String {
+            Prefs.d.set(id, forKey: "quoteFamily")
+        }
+        Prefs.d.set(Int(quoteSizeSlider.doubleValue.rounded()), forKey: "quoteSize")
+        quoteSizeValue.stringValue = "\(Int(quoteSizeSlider.doubleValue.rounded()))"
         onLiveChange?()
     }
 

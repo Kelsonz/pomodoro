@@ -328,8 +328,13 @@ enum Huazi {
         return all.first { $0.id == Prefs.huaziFamily } ?? all[0]
     }
 
-    static func font(size: CGFloat) -> NSFont {
-        for face in currentFamily().faces {
+    static func family(id: String) -> Family? {
+        families().first { $0.id == id }
+    }
+
+    static func font(size: CGFloat, familyID: String? = nil) -> NSFont {
+        let family = familyID.flatMap(family(id:)) ?? currentFamily()
+        for face in family.faces {
             if let font = NSFont(name: face, size: size) {
                 return font
             }
@@ -498,4 +503,38 @@ final class PixelTomatoView: NSView {
 
 final class PassthroughLabel: NSTextField {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+// MARK: - Wrapped text block (reliable CJK wrapping)
+
+final class MultilineTextView: NSView {
+    var text: String = "" { didSet { needsDisplay = true } }
+    var font: NSFont = .systemFont(ofSize: 10.5) { didSet { needsDisplay = true } }
+    var textColor: NSColor = .secondaryLabelColor { didSet { needsDisplay = true } }
+    var alignment: NSTextAlignment = .left { didSet { needsDisplay = true } }
+
+    private func attributes() -> [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byWordWrapping
+        style.alignment = alignment
+        return [.font: font, .foregroundColor: textColor, .paragraphStyle: style]
+    }
+
+    func measuredHeight(width: CGFloat) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: attributes())
+        return ceil(rect.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !text.isEmpty, bounds.width > 0 else { return }
+        let height = min(measuredHeight(width: bounds.width), bounds.height)
+        let rect = NSRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
+        (text as NSString).draw(with: rect,
+                                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                attributes: attributes())
+    }
 }
