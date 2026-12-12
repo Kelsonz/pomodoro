@@ -313,6 +313,7 @@ final class SettingsWindow: NSPanel {
     private let sizeValue = NSTextField(labelWithString: "")
     private let preview = NSTextField(labelWithString: "")
     private let thumbnailSecondsCheck = NSButton(checkboxWithTitle: "缩略图显示秒", target: nil, action: nil)
+    private let autoCollapseCheck = NSButton(checkboxWithTitle: "开始后自动收为缩略图", target: nil, action: nil)
 
     var onLiveChange: (() -> Void)?
 
@@ -392,9 +393,13 @@ final class SettingsWindow: NSPanel {
         preview.alignment = .center
         preview.frame = NSRect(x: 24, y: height - 252, width: 472, height: 36)
 
-        thumbnailSecondsCheck.frame = NSRect(x: 24, y: height - 300, width: 200, height: 20)
+        thumbnailSecondsCheck.frame = NSRect(x: 24, y: height - 300, width: 130, height: 20)
         thumbnailSecondsCheck.target = self
         thumbnailSecondsCheck.action = #selector(thumbnailSecondsChanged)
+
+        autoCollapseCheck.frame = NSRect(x: 168, y: height - 300, width: 240, height: 20)
+        autoCollapseCheck.target = self
+        autoCollapseCheck.action = #selector(autoCollapseChanged)
 
         let restTitle = sectionLabel("硬性休息")
         restTitle.frame = NSRect(x: 24, y: height - 326, width: 200, height: 16)
@@ -441,7 +446,7 @@ final class SettingsWindow: NSPanel {
         let views: [NSView] = [heading, durationTitle, focusLabel, focusField, focusUnit,
                                shortLabel, shortField, shortUnit, longLabel, longField, longUnit,
                                huaziTitle, fontLabel, fontPopup, sizeLabel, sizeSlider, sizeValue, preview,
-                               thumbnailSecondsCheck,
+                               thumbnailSecondsCheck, autoCollapseCheck,
                                restTitle, windowsLabel, windowsField, weekendCheck,
                                holidaysLabel, holidaysField, hint,
                                calendarTitle, calendarCheck, authButton, calendarStatus,
@@ -493,6 +498,9 @@ final class SettingsWindow: NSPanel {
         }
 
         thumbnailSecondsCheck.state = Prefs.thumbnailSeconds ? .on : .off
+        autoCollapseCheck.state = Prefs.autoCollapse ? .on : .off
+        autoCollapseCheck.isEnabled = Prefs.thumbnailMode
+        autoCollapseCheck.toolTip = Prefs.thumbnailMode ? nil : "先在菜单栏开启「显示缩略图」"
         sizeSlider.doubleValue = Double(Prefs.huaziSize)
         sizeValue.stringValue = "\(Prefs.huaziSize)"
         updatePreview()
@@ -514,6 +522,11 @@ final class SettingsWindow: NSPanel {
         Prefs.d.set(Int(sizeSlider.doubleValue.rounded()), forKey: "huaziSize")
         sizeValue.stringValue = "\(Int(sizeSlider.doubleValue.rounded()))"
         updatePreview()
+        onLiveChange?()
+    }
+
+    @objc private func autoCollapseChanged() {
+        Prefs.d.set(autoCollapseCheck.state == .on, forKey: "autoCollapse")
         onLiveChange?()
     }
 

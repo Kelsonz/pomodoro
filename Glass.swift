@@ -383,40 +383,105 @@ enum Huazi {
 
 final class PixelTomatoView: NSView {
     private var timer: Timer?
-    private var step = 0
+    private var tick = 0
     var color: NSColor = NSColor.labelColor.withAlphaComponent(0.55) { didSet { needsDisplay = true } }
 
-    private let mask: [String] = [
-        "..GG....",
-        ".GGGG...",
-        "RRRRRR..",
-        "RRRRRRR.",
-        "RRRRRRR.",
-        ".RRRRR..",
-        "..RRR...",
-        "........",
+    private let base: [[UInt8]] = [
+        [0, 0, 1, 1, 0, 0, 0, 0],
+        [0, 1, 1, 1, 1, 0, 0, 0],
+        [1, 1, 1, 1, 1, 1, 0, 0],
+        [1, 1, 1, 1, 1, 1, 1, 0],
+        [1, 1, 1, 1, 1, 1, 1, 0],
+        [0, 1, 1, 1, 1, 1, 0, 0],
+        [0, 0, 1, 1, 1, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0],
     ]
+
+    private func empty() -> [[UInt8]] { Array(repeating: Array(repeating: 0, count: 8), count: 8) }
+
+    private func squashed(_ mask: [[UInt8]]) -> [[UInt8]] {
+        var rows = mask
+        rows.removeLast()
+        rows.insert(Array(repeating: 0, count: 8), at: 0)
+        return rows
+    }
+
+    private func rotated(_ mask: [[UInt8]], _ times: Int) -> [[UInt8]] {
+        var current = mask
+        for _ in 0..<(times % 4) {
+            var next = empty()
+            for y in 0..<8 {
+                for x in 0..<8 {
+                    next[x][7 - y] = current[y][x]
+                }
+            }
+            current = next
+        }
+        return current
+    }
+
+    private func cropped(_ mask: [[UInt8]]) -> [[UInt8]] {
+        var rows = mask
+        for y in 0..<8 {
+            for x in 0..<8 where x == 0 || x == 7 || y == 0 {
+                rows[y][x] = 0
+            }
+        }
+        return rows
+    }
+
+    private func frame(at index: Int) -> (mask: [[UInt8]], alpha: CGFloat, dx: Int, dy: Int) {
+        let pattern = (index / 24) % 10
+        let t = index % 24
+        switch pattern {
+        case 0:
+            return (base, 0.55, 0, t % 2)
+        case 1:
+            return (t % 2 == 0 ? base : squashed(base), 0.55, 0, 0)
+        case 2:
+            return (t % 6 < 3 ? base : empty(), 0.55, 0, 0)
+        case 3:
+            let phase = Double(t % 12) / 12 * 2 * Double.pi
+            return (base, 0.35 + 0.35 * CGFloat((sin(phase) + 1) / 2), 0, 0)
+        case 4:
+            return (rotated(base, t % 4), 0.55, 0, 0)
+        case 5:
+            return (base, 0.55, [0, 1, 2, 1][t % 4] - 1, 0)
+        case 6:
+            return (base, [0.25, 0.5, 0.8][t % 3], 0, 0)
+        case 7:
+            var rows = base
+            for y in 0..<8 where y < (t % 8) {
+                rows[y] = Array(repeating: 0, count: 8)
+            }
+            return (rows, 0.55, 0, 0)
+        case 8:
+            return (cropped(base), 0.55, 0, t % 3)
+        default:
+            let step = t % 4
+            return (base, 0.55, 0, step == 3 ? -1 : 0)
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let grid = 8
         let cell = min(bounds.width, bounds.height) / CGFloat(grid)
-        let bounce = CGFloat(step) * cell
-        color.setFill()
+        let (mask, alpha, dx, dy) = frame(at: tick)
+        color.withAlphaComponent(alpha).setFill()
         for (row, line) in mask.enumerated() {
-            for (col, char) in line.enumerated() where char != "." {
-                let rect = NSRect(x: CGFloat(col) * cell,
-                                  y: bounds.height - CGFloat(row + 1) * cell + bounce,
-                                  width: cell, height: cell)
-                rect.fill()
+            for (col, on) in line.enumerated() where on == 1 {
+                let x = CGFloat(col + dx) * cell
+                let y = bounds.height - CGFloat(row + 1) * cell + CGFloat(dy) * cell
+                NSRect(x: x, y: y, width: cell, height: cell).fill()
             }
         }
     }
 
     func startAnimating() {
         guard timer == nil else { return }
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.step = self.step == 0 ? 1 : 0
+            self.tick &+= 1
             self.needsDisplay = true
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -431,8 +496,6 @@ final class PixelTomatoView: NSView {
 
 // MARK: - Click-through label
 
-/// Display-only label that lets mouse events fall through to the panel background,
-/// so the double-click gesture works when clicking on the countdown text.
 final class PassthroughLabel: NSTextField {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

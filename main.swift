@@ -54,6 +54,7 @@ struct Prefs {
             "huaziSize": 15,
             "thumbnailMode": true,
             "thumbnailSeconds": true,
+            "autoCollapse": true,
         ])
     }
 
@@ -79,6 +80,7 @@ struct Prefs {
     static var huaziSize: Int { max(11, min(22, d.integer(forKey: "huaziSize"))) }
     static var thumbnailMode: Bool { d.bool(forKey: "thumbnailMode") }
     static var thumbnailSeconds: Bool { d.bool(forKey: "thumbnailSeconds") }
+    static var autoCollapse: Bool { d.bool(forKey: "autoCollapse") }
 
     static func color(from text: String) -> NSColor {
         let parts = text.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -556,7 +558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     // MARK: Collapsed thumbnail
 
     func buildThumbnail() {
-        let size = NSSize(width: 300, height: 56)
+        let size = NSSize(width: 300, height: 84)
         thumbnail = Panel(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.borderless],
                           backing: .buffered,
@@ -580,41 +582,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
         let tomato = PassthroughLabel(labelWithString: "🍅")
         tomato.font = .systemFont(ofSize: 15)
+        tomato.setContentHuggingPriority(.required, for: .horizontal)
+        tomato.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         thumbTimeLabel = PassthroughLabel(labelWithString: "25:00")
         thumbTimeLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .medium)
         thumbTimeLabel.textColor = .labelColor
 
-        let timeGroup = NSStackView(views: [tomato, thumbTimeLabel])
-        timeGroup.orientation = .horizontal
-        timeGroup.spacing = 4
-        timeGroup.alignment = .centerY
-
         thumbDetailLabel = PassthroughLabel(labelWithString: "")
         thumbDetailLabel.lineBreakMode = .byTruncatingTail
         thumbDetailLabel.alignment = .left
+        thumbDetailLabel.maximumNumberOfLines = 2
+        thumbDetailLabel.cell?.wraps = true
+        thumbDetailLabel.cell?.usesSingleLineMode = false
+        thumbDetailLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+        thumbDetailLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        thumbTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        thumbTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let pixel = PixelTomatoView()
         pixel.color = NSColor.labelColor.withAlphaComponent(0.5)
         pixelTomato = pixel
 
-        for view in [timeGroup, thumbDetailLabel, pixel] {
+        for view in [tomato, thumbTimeLabel, thumbDetailLabel, pixel] {
             view!.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view!)
         }
 
         NSLayoutConstraint.activate([
-            timeGroup.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            timeGroup.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            tomato.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            tomato.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
 
-            thumbDetailLabel.leadingAnchor.constraint(equalTo: timeGroup.trailingAnchor, constant: 12),
-            thumbDetailLabel.trailingAnchor.constraint(equalTo: pixel.leadingAnchor, constant: -10),
-            thumbDetailLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            thumbTimeLabel.leadingAnchor.constraint(equalTo: tomato.trailingAnchor, constant: 4),
+            thumbTimeLabel.centerYAnchor.constraint(equalTo: tomato.centerYAnchor),
 
-            pixel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            pixel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            pixel.widthAnchor.constraint(equalToConstant: 20),
-            pixel.heightAnchor.constraint(equalToConstant: 20),
+            pixel.leadingAnchor.constraint(equalTo: thumbTimeLabel.trailingAnchor, constant: 10),
+            pixel.centerYAnchor.constraint(equalTo: tomato.centerYAnchor),
+            pixel.widthAnchor.constraint(equalToConstant: 18),
+            pixel.heightAnchor.constraint(equalToConstant: 18),
+
+            thumbDetailLabel.topAnchor.constraint(equalTo: tomato.bottomAnchor, constant: 4),
+            thumbDetailLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            thumbDetailLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
         ])
     }
 
@@ -625,6 +634,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                                y: panel.frame.maxY - frame.height)
         thumbnail.setFrame(frame, display: false)
         updateThumbnail()
+        thumbnail.layoutIfNeeded()
+        if CommandLine.arguments.contains("-debugThumb") {
+            print("THUMB content=", thumbnail.contentView?.frame ?? .zero)
+            print("THUMB time=", thumbTimeLabel.frame, "detail=", thumbDetailLabel.frame, "pixel=", pixelTomato?.frame ?? .zero)
+        }
         pixelTomato?.startAnimating()
         thumbnail.orderFrontRegardless()
         panel.orderOut(nil)
@@ -640,12 +654,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         if case let .resting(_, end, _) = restState, !restOverride {
             let restRemaining = max(0, Int(end.timeIntervalSinceNow))
             thumbTimeLabel.stringValue = thumbnailTimeText(restRemaining)
-            thumbDetailLabel.attributedStringValue = Huazi.styled("🌙 休息", size: CGFloat(Prefs.huaziSize))
+            thumbDetailLabel.attributedStringValue = thumbnailTitle("🌙 休息")
+            thumbDetailLabel.alignment = .left
             return
         }
         thumbTimeLabel.stringValue = thumbnailTimeText(remaining)
         thumbTimeLabel.alphaValue = running ? 1 : 0.5
-        thumbDetailLabel.attributedStringValue = Huazi.styled(effectiveTitle(), size: CGFloat(Prefs.huaziSize))
+        thumbDetailLabel.attributedStringValue = thumbnailTitle(effectiveTitle())
+        thumbDetailLabel.alignment = .left
+    }
+
+    func thumbnailTitle(_ text: String) -> NSAttributedString {
+        let size = min(CGFloat(Prefs.huaziSize), 16)
+        let styled = NSMutableAttributedString(attributedString: Huazi.styled(text, size: size))
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+        styled.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: styled.length))
+        return styled
     }
 
     func thumbnailTimeText(_ seconds: Int) -> String {
@@ -701,7 +726,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     @objc func collapseOnDoubleClick() {
         // Ignore the tail of the double-click that just expanded the panel.
         guard Date().timeIntervalSince(lastExpandTime) > 0.5 else { return }
-        if Prefs.thumbnailMode && running {
+        if Prefs.thumbnailMode {
             showThumbnail()
         } else {
             hidePanel()
@@ -718,7 +743,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         autoHideTimer?.invalidate()
         autoHideTimer = nil
         pointerInside = false
-        if Prefs.thumbnailMode && running {
+        if Prefs.thumbnailMode && Prefs.autoCollapse {
             showThumbnail()
         } else {
             panel.orderOut(nil)
@@ -994,7 +1019,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         settings.target = self
         menu.addItem(settings)
 
-        let thumbnailItem = NSMenuItem(title: "开始后显示缩略图", action: #selector(toggleThumbnailMode), keyEquivalent: "")
+        let thumbnailItem = NSMenuItem(title: "显示缩略图", action: #selector(toggleThumbnailMode), keyEquivalent: "")
         thumbnailItem.target = self
         thumbnailItem.state = Prefs.thumbnailMode ? .on : .off
         menu.addItem(thumbnailItem)
