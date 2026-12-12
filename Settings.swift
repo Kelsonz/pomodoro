@@ -551,7 +551,7 @@ final class SettingsWindow: NSPanel {
         }
         for popup in [focusStylePopup, restStylePopup] {
             popup.removeAllItems()
-            for (title, value) in [("倒计时", "countdown"), ("时间+圆圈", "clock")] {
+            for (title, value) in [("倒计时", "countdown"), ("当前时间", "clock")] {
                 popup.addItem(withTitle: title)
                 popup.lastItem?.representedObject = value
             }

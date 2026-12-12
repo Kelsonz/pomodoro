@@ -594,8 +594,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                           styleMask: [.borderless],
                           backing: .buffered,
                           defer: false)
-        thumbnail.contentMinSize = size
-        thumbnail.contentMaxSize = size
+        thumbnail.contentMinSize = NSSize(width: 300, height: 96)
+        thumbnail.contentMaxSize = NSSize(width: 300, height: 220)
         thumbnail.isFloatingPanel = true
         thumbnail.level = .floating
         thumbnail.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -670,7 +670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         let timeX = tomatoFrame.maxX + 4
         thumbTimeLabel.frame = NSRect(x: timeX,
                                       y: rowY + (rowHeight - ceil(timeSize.height)) / 2,
-                                      width: ceil(timeSize.width),
+                                      width: ceil(timeSize.width) + 2,
                                       height: ceil(timeSize.height))
 
         let pixelSize: CGFloat = 18
@@ -747,13 +747,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             let formatter = DateFormatter()
             formatter.dateFormat = "HH:mm"
             thumbTimeLabel.stringValue = formatter.string(from: Date())
-            thumbRing.isHidden = false
-            let total = Double(max(1, restActive ? restTotal : totalSeconds))
-            let remain = Double(max(0, restActive ? restRemaining : remaining))
-            thumbRing.progress = CGFloat(min(1, max(0, remain / total)))
-            thumbRing.color = restActive
-                ? NSColor(srgbRed: 0.36, green: 0.44, blue: 0.78, alpha: 1)
-                : phase.accent
+            thumbRing.isHidden = true
         } else {
             thumbTimeLabel.stringValue = thumbnailTimeText(restActive ? restRemaining : remaining)
             thumbRing.isHidden = true
@@ -774,7 +768,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         thumbQuoteLabel.font = quoteFont()
         thumbQuoteAuthorLabel.font = quoteAuthorFont()
         thumbQuoteAuthorLabel.stringValue = quoteAuthorText()
+        resizeThumbnailIfNeeded()
         layoutThumbnail()
+    }
+
+    func thumbnailContentHeight() -> CGFloat {
+        let quoteHeight = max(14, thumbQuoteLabel.measuredHeight(width: 272))
+        let authorSize = thumbQuoteAuthorLabel.font?.pointSize ?? 10
+        let authorHeight = ceil(authorSize * 1.45)
+        let needed = 12 + 18 + 5 + quoteHeight + 2 + authorHeight + 8
+        return max(96, min(220, ceil(needed)))
+    }
+
+    func resizeThumbnailIfNeeded() {
+        guard let thumbnail else { return }
+        let height = thumbnailContentHeight()
+        guard abs(thumbnail.frame.height - height) > 0.5 else { return }
+        let top = thumbnail.frame.maxY
+        var frame = thumbnail.frame
+        frame.size.height = height
+        frame.origin.y = top - height
+        thumbnail.setFrame(frame, display: false)
     }
 
     func quoteFont() -> NSFont {
