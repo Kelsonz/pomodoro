@@ -49,15 +49,23 @@ rm -rf "$ICONSET"
 
 echo "==> signing (ad-hoc)"
 # Documents can be synced by File Provider, which occasionally re-adds
-# FinderInfo xattrs mid-build; clean and retry if codesign complains.
-for _ in 1 2 3; do
+# FinderInfo xattrs mid-build; clean and retry until codesign accepts.
+signed=0
+for attempt in 1 2 3 4 5 6; do
   xattr -cr "$APP"
   if codesign --force --sign - --identifier com.kelsonz.pomodoro.timer "$APP" 2>/dev/null; then
-    break
+    if codesign --verify --deep "$APP" 2>/dev/null; then
+      signed=1
+      break
+    fi
   fi
-  sleep 0.5
+  sleep 1
 done
-codesign --verify "$APP" 2>/dev/null || true
+if [ "$signed" -ne 1 ]; then
+  echo "ERROR: ad-hoc signing failed after retries"
+  codesign --force --sign - --identifier com.kelsonz.pomodoro.timer "$APP"
+  exit 1
+fi
 
 touch dist/.metadata_never_index   # keep build output out of Spotlight results
 

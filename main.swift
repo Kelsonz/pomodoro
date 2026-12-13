@@ -287,11 +287,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     var thumbTomatoLabel: NSTextField!
     var thumbPixel: PixelTomatoView!
     var thumbRing: MiniRingView!
+    var thumbRefreshButton: NSButton!
     var thumbQuoteLabel: MultilineTextView!
     var thumbQuoteAuthorLabel: NSTextField!
     var dailyQuoteText = ""
     var dailyQuoteAuthor = ""
     var quoteRequestInFlight = false
+    var quotePool: [String] = []
+    var quoteIndex = 0
     var sessionScheduleTitle = ""
     var lastExpandTime = Date.distantPast
     var pixelTomato: PixelTomatoView?
@@ -644,7 +647,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         thumbRing = MiniRingView()
         thumbRing.isHidden = true
 
-        let views: [NSView] = [thumbTomatoLabel, thumbTimeLabel, thumbDetailLabel, thumbQuoteLabel, thumbQuoteAuthorLabel, thumbPixel, thumbRing]
+        thumbRefreshButton = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "换一句") ?? NSImage(),
+                                      target: self,
+                                      action: #selector(cycleQuote))
+        thumbRefreshButton.isBordered = false
+        thumbRefreshButton.contentTintColor = .tertiaryLabelColor
+        thumbRefreshButton.toolTip = "换一句名言"
+
+        let views: [NSView] = [thumbTomatoLabel, thumbTimeLabel, thumbDetailLabel, thumbQuoteLabel, thumbQuoteAuthorLabel, thumbPixel, thumbRing, thumbRefreshButton]
         for view in views {
             view.translatesAutoresizingMaskIntoConstraints = true
             content.addSubview(view)
@@ -700,7 +710,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         let blockY = 8 + max(0, (available - blockHeight) / 2)
 
         thumbQuoteLabel.frame = NSRect(x: 14, y: blockY + authorHeight + gap, width: quoteWidth, height: quoteHeight)
-        thumbQuoteAuthorLabel.frame = NSRect(x: 14, y: blockY, width: quoteWidth, height: authorHeight)
+
+        let refreshSize: CGFloat = 16
+        let refreshX = width - 12 - refreshSize
+        thumbRefreshButton.frame = NSRect(x: refreshX, y: blockY + (authorHeight - refreshSize) / 2, width: refreshSize, height: refreshSize)
+        thumbQuoteAuthorLabel.frame = NSRect(x: 14, y: blockY, width: max(20, refreshX - 6 - 14), height: authorHeight)
         if CommandLine.arguments.contains("-debugThumb") {
             print("LAYOUT quote len=", thumbQuoteLabel.text.count, "boundH=", boundHeight, "quoteH=", quoteHeight, "quoteFrame=", thumbQuoteLabel.frame)
         }
@@ -858,7 +872,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                     self.useFallbackQuote()
                     return
                 }
-                let quote = quotes[Self.dayOfYear() % quotes.count]
+                self.quotePool = quotes
+                self.quoteIndex = Self.dayOfYear() % quotes.count
+                let quote = quotes[self.quoteIndex]
                 self.fetchDoubanAuthor(for: quote) { author in
                     self.quoteRequestInFlight = false
                     if let author, !author.isEmpty {
@@ -942,6 +958,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard let author, !author.isEmpty else { return nil }
         return author
+    }
+
+    @objc func cycleQuote() {
+        let curated: [(String, String)] = [
+            ("生活不是等待暴风雨过去，而是学会在雨中跳舞。", "维维安·格林"),
+            ("我们都在阴沟里，但仍有人仰望星空。", "奥斯卡·王尔德"),
+            ("人生如逆旅，我亦是行人。", "苏轼"),
+            ("所有的坚持，都是因为热爱。", "汪曾祺"),
+            ("你要做一个不动声色的大人了。", "村上春树"),
+            ("愿中国青年都摆脱冷气，只是向上走。", "鲁迅"),
+            ("世界以痛吻我，要我报之以歌。", "泰戈尔"),
+            ("慢慢来，比较快。", "木心"),
+            ("认识你自己。", "苏格拉底"),
+            ("纵有疾风起，人生不言弃。", "保罗·瓦雷里"),
+        ]
+
+        guard quotePool.count > 1 else {
+            let pick = curated.randomElement() ?? curated[0]
+            dailyQuoteText = pick.0
+            dailyQuoteAuthor = pick.1
+            saveDailyQuote()
+            fetchDailyQuote()
+            return
+        }
+
+        var next = quoteIndex
+        while next == quoteIndex && quotePool.count > 1 {
+            next = Int.random(in: 0..<quotePool.count)
+        }
+        quoteIndex = next
+        let quote = quotePool[next]
+        dailyQuoteText = quote
+        dailyQuoteAuthor = ""
+        updateThumbnail()
+
+        fetchDoubanAuthor(for: quote) { [weak self] author in
+            guard let self else { return }
+            if let author, !author.isEmpty {
+                self.dailyQuoteAuthor = author
+            } else {
+                self.dailyQuoteAuthor = "佚名"
+            }
+            self.saveDailyQuote()
+        }
     }
 
     func saveDailyQuote() {
