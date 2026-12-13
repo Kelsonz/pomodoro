@@ -62,6 +62,9 @@ struct Prefs {
             "thumbFocusStyle": "countdown",
             "thumbRestStyle": "clock",
             "quoteFamily": "",
+            "quoteLogPath": "",
+            "quoteAutoRefresh": true,
+            "quoteRefreshMinutes": 15,
         ])
     }
 
@@ -93,6 +96,9 @@ struct Prefs {
     static var quoteDate: String { d.string(forKey: "quoteDate") ?? "" }
     static var quoteSize: Int { max(8, min(18, d.integer(forKey: "quoteSize"))) }
     static var quoteFamily: String { d.string(forKey: "quoteFamily") ?? "" }
+    static var quoteLogPath: String { d.string(forKey: "quoteLogPath") ?? "" }
+    static var quoteAutoRefresh: Bool { d.bool(forKey: "quoteAutoRefresh") }
+    static var quoteRefreshMinutes: Int { max(1, d.integer(forKey: "quoteRefreshMinutes")) }
     static var thumbFocusStyle: String { d.string(forKey: "thumbFocusStyle") ?? "countdown" }
     static var thumbRestStyle: String { d.string(forKey: "thumbRestStyle") ?? "clock" }
 
@@ -295,6 +301,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     var quoteRequestInFlight = false
     var quotePool: [String] = []
     var quoteIndex = 0
+    var quoteSourceKind = "douban"
+    var quoteAuthorSource = "豆瓣图书搜索"
+    var quoteTimer: Timer?
     var sessionScheduleTitle = ""
     var lastExpandTime = Date.distantPast
     var pixelTomato: PixelTomatoView?
@@ -310,6 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         buildPanel()
         buildThumbnail()
         refreshDailyQuote()
+        startQuoteAutoRefresh()
         requestNotificationPermission()
         startTicker()
 
@@ -326,6 +336,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                 self.expandThumbnail()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     print("EXPAND thumbnail frame=", self.thumbnail.frame, "panel frame=", self.panel.frame)
+                }
+            }
+        }
+
+        if CommandLine.arguments.contains("-testQuoteLog") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                self.cycleQuote()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    print("QUOTE LOG PATH:", self.quoteLogFilePath())
+                    print((try? String(contentsOfFile: self.quoteLogFilePath(), encoding: .utf8)) ?? "no file")
                 }
             }
         }
@@ -878,6 +898,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                 self.fetchDoubanAuthor(for: quote) { author in
                     self.quoteRequestInFlight = false
                     if let author, !author.isEmpty {
+                        self.quoteSourceKind = "douban"
+                        self.quoteAuthorSource = "豆瓣图书搜索"
                         self.dailyQuoteText = quote
                         self.dailyQuoteAuthor = author
                         self.saveDailyQuote()
@@ -976,6 +998,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
         guard quotePool.count > 1 else {
             let pick = curated.randomElement() ?? curated[0]
+            quoteSourceKind = "fallback"
+            quoteAuthorSource = "内置名句"
             dailyQuoteText = pick.0
             dailyQuoteAuthor = pick.1
             saveDailyQuote()
@@ -989,6 +1013,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         }
         quoteIndex = next
         let quote = quotePool[next]
+        quoteSourceKind = "douban"
+        quoteAuthorSource = "豆瓣图书搜索"
         dailyQuoteText = quote
         dailyQuoteAuthor = ""
         updateThumbnail()
@@ -996,8 +1022,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         fetchDoubanAuthor(for: quote) { [weak self] author in
             guard let self else { return }
             if let author, !author.isEmpty {
+                self.quoteAuthorSource = "豆瓣图书搜索"
                 self.dailyQuoteAuthor = author
             } else {
+                self.quoteAuthorSource = "未找到作者"
                 self.dailyQuoteAuthor = "佚名"
             }
             self.saveDailyQuote()
@@ -1008,10 +1036,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         Prefs.d.set(dailyQuoteText, forKey: "quoteText")
         Prefs.d.set(dailyQuoteAuthor, forKey: "quoteAuthor")
         Prefs.d.set(Self.dayKey(Date()), forKey: "quoteDate")
+        recordQuoteHistory()
         updateThumbnail()
     }
 
+    func quoteLogFilePath() -> String {
+        let raw = Prefs.quoteLogPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty {
+            return (NSHomeDirectory() as NSString)
+                .appendingPathComponent("Library/Application Support/番茄钟/名言记录.jsonl")
+        }
+        return (raw as NSString).expandingTildeInPath
+    }
+
+    func recordQuoteHistory() {
+        guard !dailyQuoteText.isEmpty else { return }
+        let path = quoteLogFilePath()
+        let directory = (path as NSString).deletingLastPathComponent
+        do {
+            try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        } catch {
+            if CommandLine.arguments.contains("-testQuoteLog") { print("QUOTE LOG mkdir failed:", error) }
+        }
+
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = .current
+        formatter.formatOptions = [.withInternetDateTime]
+
+        let isDouban = quoteSourceKind == "douban"
+        var authorURL = ""
+        if isDouban, let encoded = String(dailyQuoteText.prefix(18)).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            authorURL = "https://book.douban.com/subject_search?search_text=\(encoded)&cat=1001"
+        }
+        let record: [String: Any] = [
+            "time": formatter.string(from: Date()),
+            "text": dailyQuoteText,
+            "author": dailyQuoteAuthor,
+            "source": isDouban ? "豆瓣·果麦日签" : "内置名句",
+            "sourceURL": isDouban ? "https://www.douban.com/club/guomaimai/timeline" : "",
+            "authorSource": quoteAuthorSource,
+            "authorURL": authorURL,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]),
+              let line = String(data: data, encoding: .utf8) else { return }
+        let payload = (line + "\n").data(using: .utf8) ?? Data()
+        if let handle = FileHandle(forWritingAtPath: path) {
+            handle.seekToEndOfFile()
+            handle.write(payload)
+            handle.closeFile()
+        } else {
+            do {
+                try payload.write(to: URL(fileURLWithPath: path))
+            } catch {
+                if CommandLine.arguments.contains("-testQuoteLog") { print("QUOTE LOG write failed:", error) }
+            }
+        }
+    }
+
+    func startQuoteAutoRefresh() {
+        quoteTimer?.invalidate()
+        quoteTimer = nil
+        guard Prefs.quoteAutoRefresh else { return }
+        let interval = TimeInterval(max(1, Prefs.quoteRefreshMinutes) * 60)
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            self?.cycleQuote()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        quoteTimer = timer
+    }
+
     func useFallbackQuote() {
+        quoteSourceKind = "fallback"
+        quoteAuthorSource = "内置名句"
         let fallback: [(String, String)] = [
             ("生活不是等待暴风雨过去，而是学会在雨中跳舞。", "维维安·格林"),
             ("我们都在阴沟里，但仍有人仰望星空。", "奥斯卡·王尔德"),
@@ -1279,6 +1375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     func applySettings() {
+        startQuoteAutoRefresh()
         restState = evaluateRestState(at: Date())
         if !running {
             totalSeconds = durationSeconds(for: phase)

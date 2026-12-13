@@ -312,6 +312,9 @@ final class SettingsWindow: NSPanel {
     private let sizeSlider = NSSlider()
     private let sizeValue = NSTextField(labelWithString: "")
     private let preview = NSTextField(labelWithString: "")
+    private let quoteLogField = SettingsWindow.textField()
+    private let autoRefreshCheck = NSButton(checkboxWithTitle: "自动刷新名言", target: nil, action: nil)
+    private let refreshPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let focusStylePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let restStylePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let quoteFontPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -322,7 +325,7 @@ final class SettingsWindow: NSPanel {
 
     var onLiveChange: (() -> Void)?
 
-    private static let size = NSSize(width: 520, height: 700)
+    private static let size = NSSize(width: 520, height: 780)
 
     init() {
         super.init(contentRect: NSRect(origin: .zero, size: SettingsWindow.size),
@@ -419,57 +422,76 @@ final class SettingsWindow: NSPanel {
         quoteSizeValue.frame = NSRect(x: 392, y: height - 298, width: 30, height: 16)
 
         let focusStyleLabel = rowLabel("番茄钟")
-        focusStyleLabel.frame = NSRect(x: 24, y: height - 378, width: 48, height: 18)
-        focusStylePopup.frame = NSRect(x: 74, y: height - 382, width: 110, height: 24)
+        focusStyleLabel.frame = NSRect(x: 24, y: height - 458, width: 48, height: 18)
+        focusStylePopup.frame = NSRect(x: 74, y: height - 462, width: 110, height: 24)
         focusStylePopup.target = self
         focusStylePopup.action = #selector(thumbStyleChanged)
 
         let restStyleLabel = rowLabel("休息")
-        restStyleLabel.frame = NSRect(x: 200, y: height - 378, width: 30, height: 18)
-        restStylePopup.frame = NSRect(x: 234, y: height - 382, width: 110, height: 24)
+        restStyleLabel.frame = NSRect(x: 200, y: height - 458, width: 30, height: 18)
+        restStylePopup.frame = NSRect(x: 234, y: height - 462, width: 110, height: 24)
         restStylePopup.target = self
         restStylePopup.action = #selector(thumbStyleChanged)
 
-        thumbnailSecondsCheck.frame = NSRect(x: 24, y: height - 344, width: 130, height: 20)
+        let logLabel = rowLabel("保存到")
+        logLabel.frame = NSRect(x: 24, y: height - 330, width: 48, height: 18)
+        quoteLogField.frame = NSRect(x: 74, y: height - 334, width: 340, height: 22)
+        quoteLogField.placeholderString = "~/Library/Application Support/番茄钟/名言记录.jsonl"
+
+        let logButton = makeGlassButton(title: "选择…", target: self, action: #selector(chooseQuoteLogFolder))
+        logButton.controlSize = .regular
+        logButton.frame = NSRect(x: 420, y: height - 336, width: 64, height: 24)
+
+        autoRefreshCheck.frame = NSRect(x: 24, y: height - 366, width: 130, height: 20)
+        autoRefreshCheck.target = self
+        autoRefreshCheck.action = #selector(quoteAutoRefreshChanged)
+
+        let intervalLabel = rowLabel("间隔")
+        intervalLabel.frame = NSRect(x: 168, y: height - 362, width: 30, height: 18)
+        refreshPopup.frame = NSRect(x: 202, y: height - 366, width: 100, height: 24)
+        refreshPopup.target = self
+        refreshPopup.action = #selector(quoteAutoRefreshChanged)
+
+        thumbnailSecondsCheck.frame = NSRect(x: 24, y: height - 424, width: 130, height: 20)
         thumbnailSecondsCheck.target = self
         thumbnailSecondsCheck.action = #selector(thumbnailSecondsChanged)
 
-        autoCollapseCheck.frame = NSRect(x: 168, y: height - 344, width: 240, height: 20)
+        autoCollapseCheck.frame = NSRect(x: 168, y: height - 424, width: 240, height: 20)
         autoCollapseCheck.target = self
         autoCollapseCheck.action = #selector(autoCollapseChanged)
 
         let restTitle = sectionLabel("硬性休息")
-        restTitle.frame = NSRect(x: 24, y: height - 430, width: 200, height: 16)
+        restTitle.frame = NSRect(x: 24, y: height - 510, width: 200, height: 16)
 
         let windowsLabel = rowLabel("休息时段")
-        windowsLabel.frame = NSRect(x: 24, y: height - 458, width: 70, height: 18)
-        windowsField.frame = NSRect(x: 100, y: height - 461, width: 396, height: 22)
+        windowsLabel.frame = NSRect(x: 24, y: height - 538, width: 70, height: 18)
+        windowsField.frame = NSRect(x: 100, y: height - 541, width: 396, height: 22)
         windowsField.placeholderString = "12:00-13:30, 22:30-07:00"
 
-        weekendCheck.frame = NSRect(x: 24, y: height - 488, width: 180, height: 20)
+        weekendCheck.frame = NSRect(x: 24, y: height - 568, width: 180, height: 20)
 
         let holidaysLabel = rowLabel("节假日")
-        holidaysLabel.frame = NSRect(x: 24, y: height - 520, width: 70, height: 18)
-        holidaysField.frame = NSRect(x: 100, y: height - 523, width: 396, height: 22)
+        holidaysLabel.frame = NSRect(x: 24, y: height - 600, width: 70, height: 18)
+        holidaysField.frame = NSRect(x: 100, y: height - 603, width: 396, height: 22)
         holidaysField.placeholderString = "2026-01-01, 2026-02-17"
 
         let hint = NSTextField(labelWithString: "时段格式 HH:mm-HH:mm；节假日格式 yyyy-MM-dd，多项用逗号分隔")
         hint.font = .systemFont(ofSize: 10.5)
         hint.textColor = .tertiaryLabelColor
-        hint.frame = NSRect(x: 100, y: height - 544, width: 396, height: 14)
+        hint.frame = NSRect(x: 100, y: height - 624, width: 396, height: 14)
 
         let calendarTitle = sectionLabel("日历")
-        calendarTitle.frame = NSRect(x: 24, y: height - 580, width: 200, height: 16)
+        calendarTitle.frame = NSRect(x: 24, y: height - 660, width: 200, height: 16)
 
-        calendarCheck.frame = NSRect(x: 24, y: height - 608, width: 260, height: 20)
+        calendarCheck.frame = NSRect(x: 24, y: height - 688, width: 260, height: 20)
 
         let authButton = makeGlassButton(title: "请求权限", target: self, action: #selector(requestCalendar))
         authButton.controlSize = .regular
-        authButton.frame = NSRect(x: 24, y: height - 640, width: 92, height: 24)
+        authButton.frame = NSRect(x: 24, y: height - 720, width: 92, height: 24)
 
         calendarStatus.font = .systemFont(ofSize: 11)
         calendarStatus.textColor = .secondaryLabelColor
-        calendarStatus.frame = NSRect(x: 128, y: height - 636, width: 360, height: 16)
+        calendarStatus.frame = NSRect(x: 128, y: height - 716, width: 360, height: 16)
 
         let cancel = makeGlassButton(title: "取消", target: self, action: #selector(cancel))
         cancel.controlSize = .regular
@@ -485,6 +507,8 @@ final class SettingsWindow: NSPanel {
                                huaziTitle, fontLabel, fontPopup, sizeLabel, sizeSlider, sizeValue, preview,
                                quoteLabel, quoteFontPopup, quoteSizeLabel, quoteSizeSlider, quoteSizeValue,
                                focusStyleLabel, focusStylePopup, restStyleLabel, restStylePopup,
+                               logLabel, quoteLogField, logButton,
+                               autoRefreshCheck, intervalLabel, refreshPopup,
                                thumbnailSecondsCheck, autoCollapseCheck,
                                restTitle, windowsLabel, windowsField, weekendCheck,
                                holidaysLabel, holidaysField, hint,
@@ -559,6 +583,15 @@ final class SettingsWindow: NSPanel {
         focusStylePopup.selectItem(at: focusStylePopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == Prefs.thumbFocusStyle }) ?? 0)
         restStylePopup.selectItem(at: restStylePopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == Prefs.thumbRestStyle }) ?? 1)
 
+        quoteLogField.stringValue = Prefs.quoteLogPath
+        autoRefreshCheck.state = Prefs.quoteAutoRefresh ? .on : .off
+        refreshPopup.removeAllItems()
+        for minutes in [5, 10, 15, 30, 60] {
+            refreshPopup.addItem(withTitle: "\(minutes) 分钟")
+            refreshPopup.lastItem?.representedObject = minutes
+        }
+        let stored = Prefs.quoteRefreshMinutes
+        refreshPopup.selectItem(at: refreshPopup.itemArray.firstIndex(where: { ($0.representedObject as? Int) == stored }) ?? 2)
         quoteSizeSlider.doubleValue = Double(Prefs.quoteSize)
         quoteSizeValue.stringValue = "\(Prefs.quoteSize)"
 
@@ -600,6 +633,25 @@ final class SettingsWindow: NSPanel {
         onLiveChange?()
     }
 
+    @objc private func quoteAutoRefreshChanged() {
+        Prefs.d.set(autoRefreshCheck.state == .on, forKey: "quoteAutoRefresh")
+        if let minutes = refreshPopup.selectedItem?.representedObject as? Int {
+            Prefs.d.set(minutes, forKey: "quoteRefreshMinutes")
+        }
+        onLiveChange?()
+    }
+
+    @objc private func chooseQuoteLogFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "选择保存目录"
+        if panel.runModal() == .OK, let url = panel.url {
+            quoteLogField.stringValue = url.appendingPathComponent("名言记录.jsonl").path
+        }
+    }
+
     @objc private func thumbStyleChanged() {
         if let value = focusStylePopup.selectedItem?.representedObject as? String {
             Prefs.d.set(value, forKey: "thumbFocusStyle")
@@ -625,6 +677,7 @@ final class SettingsWindow: NSPanel {
         Prefs.d.set(clamp(Int(longField.stringValue) ?? 15, 1, 120), forKey: "longMinutes")
         Prefs.d.set(windowsField.stringValue, forKey: "restWindows")
         Prefs.d.set(holidaysField.stringValue, forKey: "holidayDates")
+        Prefs.d.set(quoteLogField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "quoteLogPath")
         Prefs.d.set(weekendCheck.state == .on, forKey: "restOnWeekends")
         Prefs.d.set(calendarCheck.state == .on, forKey: "calendarSyncEnabled")
         onSave?()
